@@ -99,11 +99,53 @@ def test_a_song_too_far_from_the_last_waits(hub):
     assert out == [] and state["queue"] == ["yt:deep6"]  # 6 BPM from the last song: kept for later, not played now
 
 
-def test_songs_without_a_measured_beat_rank_below_measured_ones(hub, monkeypatch):
+def test_songs_without_a_measured_beat_never_play(hub, monkeypatch):
+    # The tester heard Ben Böhmer "Martin" (no clear beat in its preview, really 116.5) right before a 123 BPM song.
     _, served = start(hub, monkeypatch)
-    order = [t["id"] for t in served]
-    assert "yt:nobeat" in order
-    assert all(order.index(i) < order.index("yt:nobeat") for i in DEEP - {"yt:deep1"})
+    assert "yt:nobeat" not in [t["id"] for t in served]
+
+
+def add(hub, tid, artist, bpm, genres, tags=None):
+    hub.db("INSERT INTO tracks(id,title,artist,album,duration_ms,thumb,source,path,updated) VALUES(?,?,?,?,?,?,?,?,?)",
+           (tid, tid, artist, "", 200000, "", "yt", "", 0))
+    hub.db("INSERT INTO tempo(id,bpm,source,at,genres) VALUES(?,?,?,?,?)",
+           (tid, bpm, "preview", 1e12, None if genres is None else json.dumps(genres)))
+    if tags is not None:
+        hub.db("INSERT OR REPLACE INTO artist_styles(key,name,tags,source,at) VALUES(?,?,?,?,?)",
+               (hub._key(artist), artist, json.dumps(tags), "musicbrainz", 0))
+
+
+def test_unknown_artists_play_only_when_the_catalog_files_them_all_electronic(hub):
+    # What got through in the tester's run: pop, K-pop and The Chainsmokers, artists not looked up yet, in band.
+    add(hub, "yt:pop", "Olivia Dean", 121.0, ["pop"])
+    add(hub, "yt:kpop", "CORTIS", 121.0, ["asian music", "k-pop"])
+    add(hub, "yt:chain", "The Chainsmokers", 121.0, ["electro", "dubstep", "dance", "pop"])
+    add(hub, "yt:electro", "moodsketch", 121.0, ["electro"])
+    add(hub, "yt:nomatch", "MonoVibe", 121.0, None)  # not in the catalog: waits for its artist lookup
+    add(hub, "yt:other", "Swedish House Mafia", 121.0, ["dance"], {"progressive house": 1.0, "electro house": 1.0})
+    add(hub, "yt:ameno", "VDJ Smile", 122.7, ["electro", "dance"])
+    hub.db("UPDATE tracks SET title='Ameno (Electro House)' WHERE id='yt:ameno'")
+    add(hub, "yt:jersey", "nissi", 121.0, ["dance"])
+    hub.db("UPDATE tracks SET title='#JerseyClub (Slowed)' WHERE id='yt:jersey'")
+    state = {"seed": "yt:deep1", "queue": ["yt:pop", "yt:kpop", "yt:chain", "yt:electro", "yt:nomatch", "yt:other",
+                                           "yt:ameno", "yt:jersey"],
+             "played": ["yt:deep1"], "tempo": [118, 124], "style": "deep house", "pool": [], "bpm": 121.0}
+    out = []
+    hub._tempo_pick(state, 10, [], hub.taste_profile(), out)
+    assert [t["id"] for t in out] == ["yt:electro"]
+    assert state["queue"] == ["yt:nomatch"]
+
+
+def test_a_station_with_nothing_new_brings_back_its_own_songs(hub, monkeypatch):
+    out, served = start(hub, monkeypatch)
+    sid = out["station"]["id"]
+    monkeypatch.setattr(hub, "_radio_from", lambda tid: [])
+    state = json.loads(hub.db("SELECT state FROM stations WHERE id=?", (sid,))[0][0])
+    state["played"] += [f"yt:later{i}" for i in range(12)]  # an hour later: its own songs are not just-heard any more
+    state["bpm"] = 121.0
+    hub.db("UPDATE stations SET state=? WHERE id=?", (json.dumps(state), sid))
+    more = hub.station_more(sid, 5)
+    assert more and all(hub.in_band(hub.tempo_of(t["id"]), (118, 124)) for t in more)
 
 
 def test_songs_still_being_measured_wait(hub, monkeypatch):

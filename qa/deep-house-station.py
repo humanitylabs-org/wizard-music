@@ -144,7 +144,12 @@ def preview_bpm(t):
     raw = urllib.request.urlopen(d[0]["preview"], timeout=15).read()
     p = os.path.join(home, "p.mp3")
     open(p, "wb").write(raw)
-    return T.measure(p), f'{d[0]["artist"]["name"]} - {d[0]["title"]}'
+    try:
+        album = json.load(urllib.request.urlopen(f'https://api.deezer.com/album/{d[0]["album"]["id"]}', timeout=10))
+        genres = [g["name"] for g in (album.get("genres") or {}).get("data") or []]
+    except Exception:
+        genres = []
+    return T.measure(p), f'{d[0]["artist"]["name"]} - {d[0]["title"]} {genres}'
 
 
 rows = []
@@ -153,7 +158,7 @@ for t in tracks:
     hb = h.tempo_of(t["id"]) if hasattr(h, "tempo_of") else None
     rows.append({"id": t["id"], "artist": t["artist"], "title": t["title"], "bpm": bpm, "hub_bpm": hb, "deezer": match,
                  "genre": h.genre_of(t["id"]), "styles": h.track_styles(t)})
-    print(f'{bpm if bpm else "  ?  ":>6} hub={hb} | {t["artist"]} - {t["title"]}', flush=True)
+    print(f'{bpm if bpm else "  ?  ":>6} hub={hb} | {t["artist"]} - {t["title"]} | deezer: {match}', flush=True)
 for key in ("hub_bpm", "bpm"):
     k = [r[key] for r in rows if r[key]]
     print(key, "measured", len(k), "in band", sum(1 for b in k if 118 <= b <= 124), "max jump", max([abs(x - y) for x, y in zip(k, k[1:])] or [0]))
