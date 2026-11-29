@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # identify.py lives beside the hub, however it is loaded
 import identify  # noqa: E402
 import navidrome  # noqa: E402  (wizard-music#92: Navidrome as the library backend)
+import tempo  # noqa: E402  (wizard-music#125: a song's tempo from its audio)
 
 HOST = os.environ.get("WIZARD_MUSIC_HUB_HOST", "127.0.0.1")
 PORT = int(os.environ.get("WIZARD_MUSIC_HUB_PORT", "8793"))
@@ -92,6 +93,9 @@ _db.executescript(
     -- feedback_log: every like/unlike/dislike ever given (likes keeps only the latest), for reweighting later
     CREATE TABLE IF NOT EXISTS feedback_log (id TEXT, at REAL, action TEXT);
     CREATE TABLE IF NOT EXISTS artist_styles (key TEXT PRIMARY KEY, name TEXT, tags TEXT, source TEXT, at REAL);
+    -- tempo: a song's beats per minute measured from its audio (0 = tried, no clear beat or no audio found);
+    -- source audio|preview|none|error; genres: JSON list of the catalog's (Deezer) genres for it, NULL = no match
+    CREATE TABLE IF NOT EXISTS tempo (id TEXT PRIMARY KEY, bpm REAL, source TEXT, at REAL, genres TEXT);
     -- mixes: a named set of songs you saved ("tea music"); ids JSON list, aliases JSON list of other spoken names
     CREATE TABLE IF NOT EXISTS mixes (key TEXT PRIMARY KEY, name TEXT, ids TEXT, aliases TEXT, at REAL);
     -- URL bookmarks, not playback-history mixes. Saving never imports or downloads audio.
@@ -155,6 +159,10 @@ def set_online(value):
             with _info_cv:
                 _info_q.clear()
                 _info_pending.clear()
+            with _tempo_cv:
+                _tempo_q.clear()
+                _tempo_pending.clear()
+                _tempo_cv.notify_all()
     return online_settings()
 
 
@@ -942,8 +950,8 @@ def style_request(q: str) -> str:
     return best[1] if best[0] >= 0.88 else ""
 
 
-def style_match(tags: dict[str, float], style: str) -> float:
-    family = STYLE_FAMILIES.get(style, {style: 1})
+def style_match(tags: dict[str, float], style: str, family: dict[str, float] | None = None) -> float:
+    family = family or STYLE_FAMILIES.get(style, {style: 1})
     best = 0.0
     for tag, weight in tags.items():
         sim = family.get(tag, 0.0)
@@ -1338,16 +1346,23 @@ _style_q: deque = deque()
 _style_cv = threading.Condition()
 
 
-def queue_style(name: str, title: str = ""):
+def queue_style(name: str, title: str = "", front: bool = False):
+    """Look up an artist's styles in the background (front: next, for a station waiting on it)."""
     if not ONLINE or not name or _key(name) in NOT_ARTISTS:
         return
     rows = db("SELECT tags, source FROM artist_styles WHERE key=?", (_key(name),))
     if rows and (rows[0][1] != "probe" or json.loads(rows[0][0])):
         return
     with _style_cv:
-        if any(_key(n) == _key(name) for n, _ in _style_q) or len(_style_q) > 500:
+        queued = next((item for item in _style_q if _key(item[0]) == _key(name)), None)
+        if queued and front:
+            _style_q.remove(queued)
+        elif queued or len(_style_q) > 500:
             return
-        _style_q.append((name, title))
+        if front:
+            _style_q.appendleft((name, title))
+        else:
+            _style_q.append((name, title))
         _style_cv.notify()
 
 
@@ -1375,16 +1390,431 @@ def _style_loop():
             time.sleep(5)
 
 
+# ---------------------------------------------------------------- Scenes and tempo (wizard-music#125)
+# "I want the Deep House station to act like you search YouTube for deep house mix: uniform, nice background
+# listening, not tons of variation in BPM" (the owner, 29 Nov). A station for such a style starts from the artists and
+# songs the biggest recent mixes of it play (the scene), serves only songs that sound like the style, and keeps one
+# steady tempo: each song's tempo is measured from audio (tempo.py), songs outside the style's band never play, and
+# each next song sits within TEMPO_STEP of the last where the queue allows, never more than TEMPO_STEP_MAX apart.
+# HOME/scenes.json can replace or extend a scene without a release:
+#   {"deep house": {"artists": [...], "seeds": ["Artist Song", ...], "tempo": [118, 124]}}
+SCENES = {
+    # Today's deep house is the moody late-night vocal / nu-disco / chill-house sound of channels like After 2AM and
+    # Midnight Deep: the tracklists of the top "deep house mix" videos (fingerprinted 8 Nov 2026) give these.
+    "deep house": {
+        "artists": ["Darren Phillips", "DJ YC1977", "TheHouseArchive", "MoonNight Vibe", "Smoke Mood", "After 2AM",
+                    "Aura House", "Lynnic", "Ben Böhmer", "Bob Moses"],
+        "seeds": ["Darren Phillips Velvet Skies", "Darren Phillips Golden Horizon", "Darren Phillips Ocean Lights",
+                  "DJ YC1977 Ocean Between Us", "DJ YC1977 Low Light Fever", "DJ YC1977 Dark Room Desire",
+                  "DJ YC1977 Midnight Control", "TheHouseArchive Infinite Pulse", "TheHouseArchive Golden Dust",
+                  "MoonNight Vibe Just Relax V6 (Deep House)", "MoonNight Vibe Just Relax V10 (Deep House)",
+                  "Smoke Mood Drift With Me", "After 2AM Infinite Pulse Horizon", "Lynnic Rise", "Ben Böhmer Rust"],
+        "tempo": [118, 124],
+    },
+}
+TEMPO_STEP = 3.0       # two songs in a row stay this close in tempo where the queue allows
+TEMPO_STEP_MAX = 4.0   # and are never further apart than this
+TEMPO_MARGIN = 0.3     # how far inside the band a measured tempo must be (tempo.py is good to about this)
+TEMPO_WORKERS = 5
+# A station start waits at most this long for the first songs' tempos (until a first batch of them is known to fit),
+# a refill at most TEMPO_MORE_WAIT; what is not measured by then goes on in the background and is kept per song.
+TEMPO_START_WAIT = float(os.environ.get("WIZARD_MUSIC_TEMPO_WAIT_SECONDS", "10"))
+TEMPO_MORE_WAIT = float(os.environ.get("WIZARD_MUSIC_TEMPO_MORE_SECONDS", "15"))
+TEMPO_BATCH = 15       # songs a first batch / a refill needs at the right tempo before it stops waiting
+TEMPO_AHEAD = 40       # songs measured ahead of what a station has served
+PREVIEW_HOSTS = re.compile(r"^(?:[a-z0-9-]+\.)*dzcdn\.net$")
+PREVIEW_MAX_BYTES = 3 * 1024 * 1024
+# What a steady style station lets in (wizard-music#125). Narrower than the collection families above: plain "house",
+# tech house, electro house and party remixes are not deep house, so their weights sit under STYLE_AT and only a
+# deep/melodic/organic/minimal/vocal/nu-disco tag gets a radio song in. Your own songs in the style always may play.
+STATION_FAMILIES = {
+    "deep house": {"deep house": 1, "melodic house": .8, "organic house": .8, "minimal house": .8, "lo-fi house": .7,
+                   "vocal house": .8, "chill house": .8, "nu disco": .8, "nu-disco": .8, "afro house": .5,
+                   "house": .45, "progressive house": .45, "garage house": .4, "tech house": .4, "minimal": .4,
+                   "minimal techno": .3},
+}
+OFF_SOUND = re.compile(r"\b(?:electro|big\s*room|slap|bass|future|hard|melbourne|tropical|brazilian|g)[\s-]*house\b|"
+                       r"\bhardstyle\b|\bphonk\b|\bjersey\s*club\b|#jerseyclub|\bsped\s*up\b|\bslowed\b|\bnightcore\b|"
+                       r"\bdubstep\b|\bdrum\s*(?:and|&|n)\s*bass\b", re.I)
+CATALOG_ELECTRONIC = {"electro", "dance", "techno/house", "house", "deep house", "chill out/trip-hop/lounge"}
+ELECTRONIC_GENRES = {"house", "dance", "electronic", "electronica", "electro", "techno", "edm", "dance & electronic", "club/dance"}
+_scene_tracks: dict[str, list[str]] = {}
+_tempo_q: deque = deque()
+_tempo_pending: set = set()
+_tempo_cv = threading.Condition()
+_tempo_threads: list[threading.Thread] = []
+
+
+def scene_of(style: str) -> dict:
+    cfg = dict(SCENES.get(style) or {})
+    try:
+        extra = json.loads((HOME / "scenes.json").read_text()).get(style)
+        if isinstance(extra, dict):
+            cfg.update({k: v for k, v in extra.items() if k in ("artists", "seeds", "tempo") and isinstance(v, list)})
+    except (OSError, ValueError, AttributeError):
+        pass
+    return cfg
+
+
+def scene_band(style: str) -> tuple[float, float] | None:
+    band = scene_of(style).get("tempo") or []
+    try:
+        lo, hi = float(band[0]), float(band[1])
+    except (IndexError, TypeError, ValueError):
+        return None
+    return (lo, hi) if 40 <= lo < hi <= 220 else None
+
+
+def scene_tracks(style: str) -> list[str]:
+    """Track ids of the scene's seed songs (looked up once per run, in parallel; only a song by the named artist counts)."""
+    cfg = scene_of(style)
+    if style in _scene_tracks or not ONLINE or not cfg:
+        return _scene_tracks.get(style, [])
+    for name in cfg.get("artists", []):  # the scene's artists count as this style
+        if isinstance(name, str) and name and not artist_styles(_key(name)):
+            db("INSERT OR REPLACE INTO artist_styles(key,name,tags,source,at) VALUES(?,?,?,?,?)",
+               (_key(name), name, json.dumps({style: 1.0}), "scene", time.time()))
+    seeds = [s for s in cfg.get("seeds", []) if isinstance(s, str) and s][:30]
+    found: dict[int, str] = {}
+
+    def look(i: int, seed: str):
+        owner = next((a for a in cfg.get("artists", []) if isinstance(a, str) and seed.lower().startswith(a.lower())), "")
+        try:
+            for item in ytm().search(seed, filter="songs", limit=5):
+                t = remember_yt(item)
+                if t and (not owner or _key(owner) in {_key(n) for n in artist_names(t["artist"])}):
+                    found[i] = prefer_library(t)["id"]
+                    return
+        except Exception as exc:
+            print("scene seed failed", seed, repr(exc), file=sys.stderr)
+
+    threads = [threading.Thread(target=look, args=(i, s), daemon=True) for i, s in enumerate(seeds)]
+    for th in threads:
+        th.start()
+    end = time.time() + 15
+    for th in threads:
+        th.join(max(0.0, end - time.time()))
+    if found:
+        _scene_tracks[style] = list(dict.fromkeys(found[i] for i in sorted(found)))
+    return _scene_tracks.get(style, [])
+
+
+def style_fit(t: dict, style: str, urgent: bool = False) -> int:
+    """How well a song suits a `style` station: 2 = its artists' styles say yes, 1 = nothing known about the
+    artists yet but the genre is electronic, 0 = no (its artists' styles say another sound), -1 = nothing known
+    at all. Unknown songs are looked up in the background so the next pick knows."""
+    names = artist_names(t.get("artist", ""))
+    if style_match(track_styles(t), style, STATION_FAMILIES.get(style)) >= STYLE_AT:
+        return 2
+    if any(artist_styles(_key(n)) for n in names):
+        return 0
+    for n in names:
+        queue_style(n, t.get("title", ""), front=urgent)
+    genre = genre_of(t["id"]).strip().lower()
+    if not genre:
+        queue_info(t["id"])
+        return -1
+    return 1 if genre in ELECTRONIC_GENRES else 0
+
+
+def tempo_of(tid: str) -> float | None:
+    """The song's measured tempo (BPM), None when unknown."""
+    rows = db("SELECT bpm FROM tempo WHERE id=?", (tid,))
+    return float(rows[0][0]) if rows and rows[0][0] else None
+
+
+def in_band(bpm: float | None, band) -> float | None:
+    """The tempo as the station counts it (a half- or double-time reading folded in), None when outside the band.
+    A reading within TEMPO_MARGIN of an edge counts as outside: the measure is good to about that much."""
+    if not bpm or not band:
+        return None
+    for b in (bpm, bpm * 2, bpm / 2):
+        if band[0] + TEMPO_MARGIN <= b <= band[1] - TEMPO_MARGIN:
+            return round(b, 1)
+    return None
+
+
+def _local_audio(tid: str) -> Path | None:
+    """A song's audio already on this box (a library file or a cached download), without fetching anything."""
+    if tid.startswith("yt:") and YT_ID.match(tid[3:]):
+        return _cache_path(tid[3:]) or _cache_path(tid[3:], "opus")
+    if tid.startswith("lib:") and LIB_ID.match(tid[4:]):
+        rows = db("SELECT path FROM tracks WHERE id=? AND source='library'", (tid,))
+        if rows and rows[0][0]:
+            p = Path(rows[0][0]).resolve()
+            if LIBRARY.resolve() in p.parents and p.is_file():
+                return p
+    return None
+
+
+def _matches(t: dict, artist: str, title: str) -> bool:
+    names = [_key(n) for n in artist_names(t.get("artist", ""))]
+    want = _key(_clean_title(t.get("title", "")))
+    got = _key(_clean_title(title))
+    title_ok = bool(want and got) and (got.startswith(want) or want.startswith(got))
+    return title_ok and any(n and (n in _key(artist) or _key(artist) in n) for n in names)
+
+
+def catalog_song(t: dict) -> dict | None:
+    """This exact song in Deezer's catalog (artist and title must match): its 30 s preview and its genres."""
+    names = artist_names(t.get("artist", ""))
+    term = f"{names[0] if names else ''} {_clean_title(t.get('title', ''))}".strip()
+    if not ONLINE or not term:
+        return None
+    for item in _deezer("search", term, 10):
+        if _matches(t, (item.get("artist") or {}).get("name") or "", item.get("title") or ""):
+            genres: list[str] = []
+            album = (item.get("album") or {}).get("id")
+            if isinstance(album, int):
+                req = urllib.request.Request(f"https://api.deezer.com/album/{album}", headers=UA)
+                with online_urlopen(req, timeout=6) as r:
+                    genres = [str(g.get("name") or "").lower() for g in (json.load(r).get("genres") or {}).get("data") or []]
+            return {"preview": str(item.get("preview") or ""), "genres": [g for g in genres if g]}
+    return None
+
+
+def measure_tempo(tid: str) -> float | None:
+    """Measure a song's tempo once and keep it, with its catalog genres: its own audio when it is on this box,
+    else its 30 s catalog preview."""
+    t = track(tid)
+    if not t:
+        return None
+    bpm, source = None, "none"
+    song = catalog_song(t) if ONLINE else None
+    local = _local_audio(tid)
+    if local:
+        secs = (t.get("durationMs") or 0) / 1000
+        bpm = tempo.bpm_of(str(local), start=min(60.0, secs * 0.25) if secs > 60 else 0.0, ffmpeg=FFMPEG)
+        source = "audio"
+    url = (song or {}).get("preview") or ""
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not bpm and url.startswith("https://") and PREVIEW_HOSTS.match(host):
+        with online_urlopen(urllib.request.Request(url, headers=UA), timeout=10) as r:
+            data = r.read(PREVIEW_MAX_BYTES)
+        bpm = tempo.bpm_of(data=data, ffmpeg=FFMPEG)
+        source = "preview"
+    genres = json.dumps(song["genres"]) if song else None
+    db("INSERT OR REPLACE INTO tempo(id,bpm,source,at,genres) VALUES(?,?,?,?,?)", (tid, bpm or 0.0, source, time.time(), genres))
+    return bpm
+
+
+def catalog_genres(tid: str) -> list[str] | None:
+    """The catalog's genres for a measured song ([] = matched, no genre given; None = no match or not measured)."""
+    rows = db("SELECT genres FROM tempo WHERE id=?", (tid,))
+    return json.loads(rows[0][0]) if rows and rows[0][0] else None
+
+
+def _tempo_due(tid: str) -> bool:
+    rows = db("SELECT bpm, source, at FROM tempo WHERE id=?", (tid,))
+    if not rows:
+        return True
+    bpm, source, at = rows[0]
+    if bpm:
+        return False
+    if source == "error":
+        return time.time() - float(at or 0) > 3600  # the catalog was busy or down: try again in an hour
+    if source != "audio" and _local_audio(tid):
+        return True  # it was played since: its own audio says more than the catalog did
+    return time.time() - float(at or 0) > 14 * 86400
+
+
+def queue_tempo(ids: list[str], front: bool = False):
+    """Measure these songs in the background (front: before anything queued earlier)."""
+    want = [tid for tid in dict.fromkeys(ids) if tid and _tempo_due(tid)]
+    with _tempo_cv:
+        fresh = [tid for tid in want if tid not in _tempo_pending]
+        for tid in fresh:
+            _tempo_pending.add(tid)
+        if front:
+            for tid in reversed(fresh):
+                _tempo_q.appendleft(tid)
+        else:
+            _tempo_q.extend(fresh)
+        while len(_tempo_q) > 600:
+            _tempo_pending.discard(_tempo_q.pop())
+        if fresh:
+            _tempo_cv.notify_all()
+        while len(_tempo_threads) < TEMPO_WORKERS:
+            th = threading.Thread(target=_tempo_loop, daemon=True)
+            _tempo_threads.append(th)
+            th.start()
+
+
+def _tempo_loop():
+    while True:
+        with _tempo_cv:
+            while not _tempo_q:
+                _tempo_cv.wait()
+            tid = _tempo_q.popleft()
+        try:
+            measure_tempo(tid)
+        except Exception as exc:
+            print("tempo failed", tid, repr(exc), file=sys.stderr)
+            db("INSERT OR REPLACE INTO tempo(id,bpm,source,at) VALUES(?,?,?,?)", (tid, 0.0, "error", time.time()))
+        finally:
+            with _tempo_cv:
+                _tempo_pending.discard(tid)
+                _tempo_cv.notify_all()
+
+
+def tempo_wait(ids: list[str], timeout: float, band=None, enough: int = 0, among: list[str] | None = None):
+    """Measure these songs first and wait up to `timeout` seconds for them, or until `enough` songs of `among`
+    (default: these) are known to be in `band`. What is not measured by then goes on in the background."""
+    queue_tempo(ids, front=True)
+    want, among = set(ids), list(dict.fromkeys(among if among is not None else ids))
+    end = time.time() + timeout
+    while want and time.time() < end:
+        if enough and band and sum(1 for tid in among if in_band(tempo_of(tid), band)) >= enough:
+            return
+        with _tempo_cv:
+            if not want & _tempo_pending:
+                return
+            _tempo_cv.wait(min(0.5, max(0.05, end - time.time())))
+
+
+def tempo_ahead(state: dict, ids: list[str]) -> list[str]:
+    """The songs worth measuring for a steady station: not yet measured, and not known to be another style.
+    Their artists' styles are looked up next, so they can play as soon as both are known."""
+    style, out = state.get("style") or "", []
+    mine = set(state.get("pool") or []) | set(state.get("scene") or [])
+    for tid in dict.fromkeys(ids):
+        if len(out) >= TEMPO_AHEAD:
+            break
+        t = track(tid)
+        if t and not tempo_of(tid) and (not style or tid in mine or style_fit(t, style, urgent=True) != 0):
+            out.append(tid)
+    return out
+
+
+def _tempo_settled(tid: str) -> bool:
+    """True once a song's tempo was measured or tried (False while it is still waiting to be measured)."""
+    with _tempo_cv:
+        if tid in _tempo_pending:
+            return False
+    return bool(db("SELECT 1 FROM tempo WHERE id=?", (tid,)))
+
+
+def steady_style(t: dict, state: dict) -> str:
+    """'yes', 'no' or 'wait': does this song sound like a steady station's style?
+
+    The scene's and your own songs do. Otherwise its artists' styles decide (the strict station family); when
+    nothing is known about the artists, the catalog's genres for the song must all be electronic (Deezer files
+    The Chainsmokers under Pop and Dubstep too, K-pop under Asian Music). Until either is known, it waits."""
+    style = state.get("style") or ""
+    if not style or t["id"] in set(state.get("pool") or []) or t["id"] in set(state.get("scene") or []):
+        return "yes"
+    if OFF_SOUND.search(f"{t.get('title', '')} {t.get('album', '')}"):
+        return "no"  # a version made for another sound: party/electro house, sped up, slowed, Jersey club
+    fit = style_fit(t, style, urgent=True)
+    if fit == 2:
+        return "yes"
+    if fit == 0:
+        return "no"
+    genres = set(catalog_genres(t["id"]) or [])
+    if genres:
+        return "yes" if genres <= CATALOG_ELECTRONIC else "no"
+    return "wait"
+
+
+def _tempo_pick(state: dict, n: int, recent: list, taste: Taste, out: list[dict]):
+    """A steady-tempo station's next songs (wizard-music#125), taken from its queue in place.
+
+    Only songs that sound like the style (steady_style) with a measured tempo inside the band play. The next
+    song is the earliest queued one within TEMPO_STEP of the last song, else within TEMPO_STEP_MAX; never
+    further. Songs whose style or tempo is not known yet stay queued; measured songs outside the band, songs of
+    another style and songs with no clear beat leave the queue."""
+    band = state["tempo"]
+    pool = set(state.get("pool") or [])
+    allowed = station_scripts(state)
+    order = list(dict.fromkeys(state["queue"]))
+    gone: set[str] = set()
+    cands = []
+    for tid in order:
+        if tid in state["played"] and not (tid in pool and tid not in state["played"][-40:]):
+            gone.add(tid)
+            continue
+        t = track(tid)
+        if not t or blocked(t, taste) or off_station(t, allowed, taste):
+            gone.add(tid)
+            continue
+        if not _tempo_settled(tid):
+            continue  # still being measured
+        bpm = in_band(tempo_of(tid), band)
+        if bpm is None:
+            gone.add(tid)  # outside the band, or no clear beat to keep the station steady with
+            continue
+        sounds = steady_style(t, state)
+        if sounds == "no":
+            gone.add(tid)
+        elif sounds == "yes":
+            cands.append([tid, t, bpm])
+    while len(out) < n and cands:
+        last = state.get("bpm")
+
+        def cost(c) -> int:
+            step = abs(c[2] - last) if last else 0.0
+            return 0 if step <= TEMPO_STEP else 1 if step <= TEMPO_STEP_MAX else 99
+
+        best = min(range(len(cands)), key=lambda i: (cost(cands[i]), i))
+        if cost(cands[best]) >= 99:
+            break  # every song left is too far from the last one: wait for more, or grow
+        tid, t, bpm = cands.pop(best)
+        gone.add(tid)
+        sig = song_sig(t)
+        if any(rid != tid and same_song(sig, rsig) for rid, rsig in recent):
+            continue  # another version of a song you just heard
+        out.append(t)
+        state["played"].append(tid)
+        recent.append((tid, sig))
+        state["bpm"] = bpm
+    state["queue"] = [tid for tid in order if tid not in gone]
+
+
+def _tempo_replay(state: dict, n: int, recent: list, out: list[dict]):
+    """Nothing new fits yet: bring back songs of the station's own that do (never one of the last 12 served)."""
+    band = state["tempo"]
+    mine = list(dict.fromkeys(list(state.get("scene") or []) + list(state.get("pool") or [])))
+    random.shuffle(mine)
+    for tid in mine:
+        if len(out) >= n:
+            break
+        bpm = in_band(tempo_of(tid), band)
+        last = state.get("bpm")
+        if tid in state["played"][-12:] or bpm is None or (last and abs(bpm - last) > TEMPO_STEP_MAX):
+            continue
+        t = track(tid)
+        if t:
+            out.append(t)
+            state["played"].append(tid)
+            recent.append((tid, song_sig(t)))
+            state["bpm"] = bpm
+
+
 def style_station(style: str, said: str, q: str) -> dict | None:
-    """A station that plays your own tracks in this style, interleaved with radio grown from them."""
+    """A station that plays your own tracks in this style, interleaved with radio grown from them.
+
+    A style with a scene and a tempo band (deep house, wizard-music#125) starts from the scene's songs instead, keeps
+    a few of yours, and plays only what sounds like the style at the style's tempo."""
     mine = collection(style)
     label = style_label(style)
+    band = scene_band(style)
+    scene = [t for t in (track(i) for i in scene_tracks(style)) if t] if band else []
+    if scene:  # the scene leads; a few of your own songs in the style stay in the mix
+        have = {t["id"] for t in scene}
+        mine = scene + [t for t in mine if t["id"] not in have][:6]
     if not mine:
         return None
-    seeds = random.sample(mine[: max(6, len(mine) // 2)], k=min(3, len(mine)))
+    seeds = random.sample(scene, k=min(4, len(scene))) if scene else random.sample(mine[: max(6, len(mine) // 2)], k=min(3, len(mine)))
+    grown: dict[int, list[str]] = {}
+    threads = [threading.Thread(target=lambda i=i, s=s: grown.__setitem__(i, _radio_from(s["id"])), daemon=True)
+               for i, s in enumerate(seeds)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(60)
     radio: list[str] = []
-    for seed in seeds:
-        for cid in _radio_from(seed["id"]):
+    for i in sorted(grown):
+        for cid in grown[i]:
             if cid not in radio:
                 radio.append(cid)
     random.shuffle(radio)
@@ -1395,6 +1825,14 @@ def style_station(style: str, said: str, q: str) -> dict | None:
         label = f"{style.title()} radio"
     picks = mine[:]
     random.shuffle(picks)
+    if band:  # measure the first songs before the first is chosen: it sets the tempo the station keeps
+        ahead = {"style": style, "pool": [t["id"] for t in picks]}
+        ids = [t["id"] for t in picks] + radio
+        tempo_wait([t["id"] for t in picks] + tempo_ahead(ahead, radio), TEMPO_START_WAIT, band, TEMPO_BATCH, ids)
+        steady = [t for t in picks if in_band(tempo_of(t["id"]), band)]
+        if steady:
+            picks.remove(steady[0])
+            picks.insert(0, steady[0])
     first, rest = picks[0], [t["id"] for t in picks[1:]]
     queue, mine_left = [], rest[:]
     while mine_left or radio:  # two of yours, then one new song that follows from them
@@ -1405,8 +1843,11 @@ def style_station(style: str, said: str, q: str) -> dict | None:
         if not mine_left:
             queue += radio
             radio = []
-    out = create_station({"trackId": first["id"], "label": label, "queue": queue, "pool": [t["id"] for t in mine]})
-    heard = f"{label} · {len(mine)} of your songs" if len(mine) >= COLLECTION_MIN else label
+    seed = {"trackId": first["id"], "label": label, "queue": queue, "pool": [t["id"] for t in mine]}
+    if band:
+        seed.update(style=style, tempo=list(band), scene=[t["id"] for t in scene])
+    out = create_station(seed)
+    heard = f"{label} · {len(mine)} of your songs" if len(mine) >= COLLECTION_MIN and not scene else label
     return {"kind": "collection", "said": said, "query": q, "heard": heard, "style": style, "mine": len(mine), **out}
 
 
@@ -1866,6 +2307,10 @@ def create_station(seed: dict) -> dict:
     state = {"seed": tid, "queue": candidates, "played": [tid], "lastSeed": tid}
     if seed.get("pool"):
         state["pool"] = list(seed["pool"])[:300]  # your own tracks this station keeps coming back to
+    if seed.get("tempo"):  # a steady-tempo style station (wizard-music#125): see _tempo_pick
+        state.update(style=str(seed.get("style") or ""), tempo=[float(x) for x in seed["tempo"]][:2],
+                     scene=list(seed.get("scene") or [])[:60])
+        state["bpm"] = in_band(tempo_of(tid), state["tempo"])
     sid = uuid.uuid4().hex[:16]
     db("INSERT INTO stations(id,title,seed,state,at) VALUES(?,?,?,?,?)", (sid, title, tid, json.dumps(state), time.time()))
     tracks = [first] + _take(sid, state, 14)
@@ -1960,12 +2405,21 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
     curated = bool(state.get("curated"))  # wizard-music#90: the station rules (station_rule)
     seed_t = track(state["seed"]) if curated else None
     served = served_after_seed(state) if curated else []
+    steady = bool(state.get("tempo")) and not curated  # a steady-tempo style station (wizard-music#125)
     while len(out) < n and attempts < 4:
         attempts += 1
         allowed = station_scripts(state)
         pool = set(state.get("pool") or [])
         later: list[str] = []
-        while state["queue"] and len(out) < n:
+        if steady:  # picks by style and tempo
+            _tempo_pick(state, n, recent, taste, out)
+            waiting = [tid for tid in state["queue"] if not _tempo_settled(tid)]
+            # A station start (persist; a refill waited in station_more, outside the station lock) gives the songs
+            # still being measured a moment: the right ones may be among them.
+            if len(out) < n and grow and persist and waiting:
+                tempo_wait(tempo_ahead(state, waiting), TEMPO_MORE_WAIT, state["tempo"], n - len(out), state["queue"])
+                _tempo_pick(state, n, recent, taste, out)
+        while state["queue"] and len(out) < n and not steady:
             tid = state["queue"].pop(0)
             if tid in state["played"] and not (tid in pool and tid not in state["played"][-40:] and tid not in [t["id"] for t in out]):
                 continue
@@ -2003,6 +2457,8 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
             liked = [r[0] for r in db("SELECT id FROM likes WHERE value>0 ORDER BY at DESC LIMIT 20")]
             if pool:  # a collection station grows from your own tracks and brings a few of them back
                 seeds = [p for p in pool if fits(p, taste)]
+                if steady:  # grown from songs at the station's tempo where it knows them
+                    seeds = [p for p in seeds if in_band(tempo_of(p), state["tempo"])] or seeds
                 reseed = random.choice(seeds) if seeds else state["seed"]
                 again = [p for p in seeds if p not in state["played"][-40:]]
                 random.shuffle(again)
@@ -2012,9 +2468,12 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
                     mixed += again[:1] + fresh[:3]
                     again, fresh = again[1:], fresh[3:]
                 state["lastSeed"] = reseed
-                state["queue"] = mixed
+                state["queue"] = (mixed + (state["queue"] if steady else []))[:300]  # steady: what waits on its tempo stays
                 if not state["queue"]:
                     break
+                if steady:
+                    tempo_wait(tempo_ahead(state, state["queue"]), TEMPO_MORE_WAIT, state["tempo"], n - len(out),
+                               state["queue"])
                 continue
             pool_ = [p for p in state["played"][-30:] if p in liked] or [p for p in state["played"][-8:] if fits(p, taste)]
             if curated:  # a curated station grows only from its seed or songs you played through on it
@@ -2024,7 +2483,11 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
             state["queue"] = [c for c in _radio_from(reseed) if c not in state["played"]] + state.pop("waiting", [])
             if not state["queue"]:
                 break
+    if steady and not out and grow:
+        _tempo_replay(state, n, recent, out)
     state["played"] = state["played"][-400:]
+    if state.get("tempo"):
+        queue_tempo(tempo_ahead(state, state["queue"]))  # measured before the next refill asks for them
     if persist:
         db("UPDATE stations SET state=?, at=? WHERE id=?", (json.dumps(state), time.time(), sid))
     if curated or any(score < 0 for score in taste.genre.values()):
@@ -2042,6 +2505,9 @@ def station_more(sid: str, n: int, request_id: str = "") -> list[dict]:
     if loaded and ai_queued(loaded[1]) < n and loaded[1].get("picks") == "ai" and curate_due(loaded[1]):
         start_curating(sid, False)  # the AI's list ran short: ask for more before falling back to plain radio
     in_time = True
+    if loaded and loaded[1].get("tempo"):  # a steady-tempo station: the next songs' tempos first (wizard-music#125)
+        queued = list(loaded[1].get("queue") or [])
+        tempo_wait(tempo_ahead(loaded[1], queued), TEMPO_MORE_WAIT, loaded[1]["tempo"], n, queued)
     if loaded and (short or loaded[1].get("picks") == "pending"):
         in_time = wait_curating(sid)  # a curated station's picks (wizard-music#90); returns at once when none are coming
     # While the AI's picks are coming (and came in time), a short answer beats padding it with plain radio.
