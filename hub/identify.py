@@ -169,11 +169,21 @@ def parse_shazam(raw: dict[str,Any]) -> list[dict[str,Any]]:
     tr=raw.get('track') if isinstance(raw,dict) else None
     if not isinstance(tr,dict) or not tr.get('title'): return []
     share=tr.get('share') if isinstance(tr.get('share'),dict) else {}; images=tr.get('images') if isinstance(tr.get('images'),dict) else {}
-    conf=None; matches=raw.get('matches') or []
-    if isinstance(matches,list) and matches:
-        try: conf=float(matches[0].get('freqskew') or 0)
-        except Exception: pass
-    return [{'title':tr.get('title'),'artist':tr.get('subtitle') or '', 'provider':'shazam','source':'shazamio','source_url':share.get('href'),'artwork_url':images.get('coverarthq') or images.get('coverart'),'confidence':conf,'raw':raw}]
+    # Shazam sends no confidence: matches[].frequencyskew/timeskew are skews around 0 and stay in the
+    # raw response. score_shazam() sets the confidence from how many lookups heard this version.
+    return [{'title':tr.get('title'),'artist':tr.get('subtitle') or '', 'provider':'shazam','source':'shazamio','source_url':share.get('href'),'artwork_url':images.get('coverarthq') or images.get('coverart'),'confidence':None,'raw':raw}]
+
+def score_shazam(cid: str) -> None:
+    """Confidence = share of this capture's answered Shazam lookups (every window and pass) that heard
+    the version, so the version heard most leads the candidates."""
+    with DB_LOCK, connect() as con:
+        answered=con.execute("SELECT COUNT(*) FROM attempts WHERE capture_id=? AND provider='shazamio' AND outcome IN ('match','no_match')",(cid,)).fetchone()[0]
+        if not answered: return
+        rows=con.execute("SELECT TRIM(matched_title) t, TRIM(COALESCE(matched_artist,'')) a, COUNT(*) n FROM attempts WHERE capture_id=? AND provider='shazamio' AND outcome='match' AND COALESCE(matched_title,'')!='' GROUP BY 1,2",(cid,)).fetchall()
+        for r in rows:
+            conf=round(r['n']/answered,3)
+            con.execute("UPDATE attempts SET confidence=? WHERE capture_id=? AND provider='shazamio' AND outcome='match' AND TRIM(matched_title)=? AND TRIM(COALESCE(matched_artist,''))=?",(conf,cid,r['t'],r['a']))
+            con.execute("UPDATE candidates SET confidence=? WHERE capture_id=? AND provider='shazam' AND title=? AND COALESCE(artist,'')=?",(conf,cid,r['t'],r['a']))
 
 def audd_lookup(seg):
     # Paid providers remain explicitly disabled in the public default.
@@ -215,47 +225,42 @@ def recognize(cid: str) -> None:
     update_capture(cid,status='hunting',last_error=None); errors=0; nomatch=0
     try:
         mp3,dur=prepare(cid,raw); starts=offsets(dur)
+        # Every window gets every pass, also after a lead: other versions (a remix) often only show up later.
+        passes=[('normalized-window',None),('filtered-window','highpass=f=180,lowpass=f=6000')]
         for start in starts:
-            seg=capdir(cid)/f'seg_{int(start*1000)}.mp3'; seglen=min(16.0,max(4.0,dur-start)) if dur else 16.0
-            p=run([FFMPEG,'-hide_banner','-loglevel','error','-y','-ss',str(start),'-t',str(seglen),'-i',str(mp3),'-codec:a','libmp3lame','-q:a','3',str(seg)],60)
-            if p.returncode: insert_attempt(cid,'ffmpeg','error',start=start,end=start+seglen,preprocess='window',error=p.stderr.strip()); errors+=1; continue
-            sres=shazam_lookup(seg)
-            if not sres.get('ok'):
-                insert_attempt(cid,'shazamio','error',start=start,end=start+seglen,preprocess='normalized-window',raw=sres,error=sres.get('error')); errors+=1
-            else:
-                leads=parse_shazam(sres.get('raw') or {})
-                if leads:
-                    for lead in leads:
-                        insert_attempt(cid,'shazamio','match',start=start,end=start+seglen,preprocess='normalized-window',title=lead.get('title'),artist=lead.get('artist'),confidence=lead.get('confidence'),raw=sres.get('raw'))
-                        c=enrich(lead.get('title'),lead.get('artist')); c.update({k:v for k,v in lead.items() if v and k!='raw'}); add_candidate(cid,c)
+            seglen=min(16.0,max(4.0,dur-start)) if dur else 16.0
+            for preprocess,af in passes:
+                name=f'seg_{int(start*1000)}.mp3' if af is None else f'filtered_{int(start*1000)}.mp3'
+                seg=capdir(cid)/name
+                cmd=[FFMPEG,'-hide_banner','-loglevel','error','-y','-ss',str(start),'-t',str(seglen),'-i',str(mp3)]+(['-af',af] if af else [])+['-codec:a','libmp3lame','-q:a','3',str(seg)]
+                p=run(cmd,60)
+                if p.returncode: insert_attempt(cid,'ffmpeg','error',start=start,end=start+seglen,preprocess=preprocess,error=p.stderr.strip()); errors+=1; continue
+                sres=shazam_lookup(seg)
+                if not sres.get('ok'):
+                    insert_attempt(cid,'shazamio','error',start=start,end=start+seglen,preprocess=preprocess,raw=sres,error=sres.get('error')); errors+=1
                 else:
-                    insert_attempt(cid,'shazamio','no_match',start=start,end=start+seglen,preprocess='normalized-window',raw=sres.get('raw')); nomatch+=1
-            time.sleep(1.2)
-            ares=audd_lookup(seg)
-            if ares.get('not_configured'):
-                if start==starts[0]: insert_attempt(cid,'audd','not_configured',raw={'configured':False},error='AUDD_API_TOKEN not set')
-            elif not ares.get('ok'):
-                insert_attempt(cid,'audd','error',start=start,end=start+seglen,preprocess='normalized-window',raw=ares,error=ares.get('error')); errors+=1
-            else:
-                leads=parse_audd(ares.get('raw') or {})
-                if leads:
-                    for lead in leads:
-                        insert_attempt(cid,'audd','match',start=start,end=start+seglen,preprocess='normalized-window',title=lead.get('title'),artist=lead.get('artist'),confidence=lead.get('confidence'),raw=ares.get('raw')); add_candidate(cid,lead)
+                    leads=parse_shazam(sres.get('raw') or {})
+                    if leads:
+                        for lead in leads:
+                            insert_attempt(cid,'shazamio','match',start=start,end=start+seglen,preprocess=preprocess,title=lead.get('title'),artist=lead.get('artist'),raw=sres.get('raw'))
+                            c=enrich(lead.get('title'),lead.get('artist')); c.update({k:v for k,v in lead.items() if v and k!='raw'}); add_candidate(cid,c)
+                    else:
+                        insert_attempt(cid,'shazamio','no_match',start=start,end=start+seglen,preprocess=preprocess,raw=sres.get('raw')); nomatch+=1
+                time.sleep(1.2)
+                if af is not None: continue
+                ares=audd_lookup(seg)
+                if ares.get('not_configured'):
+                    if start==starts[0]: insert_attempt(cid,'audd','not_configured',raw={'configured':False},error='AUDD_API_TOKEN not set')
+                elif not ares.get('ok'):
+                    insert_attempt(cid,'audd','error',start=start,end=start+seglen,preprocess=preprocess,raw=ares,error=ares.get('error')); errors+=1
                 else:
-                    insert_attempt(cid,'audd','no_match',start=start,end=start+seglen,preprocess='normalized-window',raw=ares.get('raw')); nomatch+=1
-        with connect() as con:
-            has_lead = con.execute('SELECT 1 FROM candidates WHERE capture_id=? LIMIT 1', (cid,)).fetchone()
-        if not has_lead:
-            seg = capdir(cid)/'filtered.mp3'
-            p = run([FFMPEG,'-hide_banner','-loglevel','error','-y','-t','16','-i',str(mp3),'-af','highpass=f=180,lowpass=f=6000','-codec:a','libmp3lame',str(seg)],60)
-            if p.returncode == 0:
-                result = shazam_lookup(seg)
-                leads = parse_shazam(result.get('raw') or {}) if result.get('ok') else []
-                insert_attempt(cid,'shazamio','match' if leads else 'no_match' if result.get('ok') else 'error',
-                    start=0,end=min(16,dur),preprocess='filtered-window',raw=result.get('raw'),error=result.get('error'))
-                for lead in leads: add_candidate(cid,lead)
-                if result.get('ok'): nomatch += not bool(leads)
-                else: errors += 1
+                    leads=parse_audd(ares.get('raw') or {})
+                    if leads:
+                        for lead in leads:
+                            insert_attempt(cid,'audd','match',start=start,end=start+seglen,preprocess=preprocess,title=lead.get('title'),artist=lead.get('artist'),confidence=lead.get('confidence'),raw=ares.get('raw')); add_candidate(cid,lead)
+                    else:
+                        insert_attempt(cid,'audd','no_match',start=start,end=start+seglen,preprocess=preprocess,raw=ares.get('raw')); nomatch+=1
+        score_shazam(cid)
         insert_attempt(cid,'acrcloud','not_configured',raw={'configured':False},error='ACRCloud deferred; set credentials after signup')
         with connect() as con: cnt=con.execute('SELECT COUNT(*) n FROM candidates WHERE capture_id=?',(cid,)).fetchone()['n']
         if cnt: update_capture(cid,status='has_leads',last_error=None)

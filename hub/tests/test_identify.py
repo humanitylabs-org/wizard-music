@@ -173,3 +173,52 @@ def test_discard_validates_identifier_existence_and_worker_guard(identify):
     cid,_,_=saved(identify); identify.update_capture(cid,status='no_match')
     identify._pending.add(cid)
     with pytest.raises(identify.HTTPException): identify.set_discarded(cid,True)
+
+
+def long_clip(identify,seconds=30):
+    raw=wave_bytes(seconds)
+    cid=str(uuid.uuid4())
+    identify.accept(cid,raw,'audio/wav',{})
+    return cid
+
+
+def shazam_track(title,skew):
+    # Shape of a real Shazam answer: matches carry frequencyskew/timeskew (skews around 0), never a confidence.
+    return {'matches':[{'id':'1','offset':42.1,'timeskew':0.0002,'frequencyskew':skew}],'track':{'title':title,'subtitle':'Artist','share':{},'images':{}}}
+
+
+def test_issue129_confidence_is_window_consensus_and_every_pass_runs(identify,monkeypatch):
+    cid=long_clip(identify)
+    calls=[]
+    def lookup(seg):
+        calls.append(Path(seg).name)
+        # The first window hears the original; every later window and pass hears the remix.
+        return {'ok':True,'raw':shazam_track('Jealousy' if len(calls)==1 else 'Jealousy (Remix)',0.00012 if len(calls)==1 else -0.00008)}
+    monkeypatch.setattr(identify,'shazam_lookup',lookup)
+    monkeypatch.setattr(identify,'enrich',lambda title,artist:{'title':title,'artist':artist})
+    identify.recognize(cid)
+    cap=identify.get_capture(cid)
+    windows=identify.offsets(cap['duration_s'])
+    assert len(windows)==3 and len(calls)==6
+    shazam=[a for a in cap['attempts'] if a['provider']=='shazamio']
+    filtered=[a for a in shazam if a['preprocess']=='filtered-window']
+    # The filtered pass runs on every window even though the first one already found a lead.
+    assert sorted(a['segment_start_s'] for a in filtered)==sorted(windows)
+    assert all(a['matched_title'] for a in filtered)
+    assert all(a['confidence'] and a['confidence']>0 for a in shazam)
+    assert [(c['title'],c['confidence']) for c in cap['candidates']]==[('Jealousy (Remix)',0.833),('Jealousy',0.167)]
+    assert [h['best_title'] for h in identify.list_captures() if h['id']==cid]==['Jealousy (Remix)']
+
+
+def test_issue129_no_match_lookups_lower_the_score(identify,monkeypatch):
+    cid=long_clip(identify)
+    calls=[]
+    def lookup(seg):
+        calls.append(seg)
+        return {'ok':True,'raw':shazam_track('Only once',0.0) if len(calls)==1 else {'matches':[]}}
+    monkeypatch.setattr(identify,'shazam_lookup',lookup)
+    monkeypatch.setattr(identify,'enrich',lambda title,artist:{'title':title,'artist':artist})
+    identify.recognize(cid)
+    cap=identify.get_capture(cid)
+    assert cap['status']=='has_leads'
+    assert cap['candidates'][0]['confidence']==round(1/6,3)
