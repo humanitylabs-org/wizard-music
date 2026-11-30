@@ -9,15 +9,18 @@ works the same either way. WIZARD_MUSIC_DEMUCS=<python> uses a Demucs that is al
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-# Known-good pins (CPU torch from the PyTorch index; Demucs 4.1 reads and writes audio itself, no torchaudio).
-TORCH_PIN = 'torch==2.15.0'
+# Known-good pins (CPU torch; Demucs 4.1 reads and writes audio itself, no torchaudio). PyPI's x86-64 torch is the CUDA
+# build (GBs), so there the CPU build comes from the PyTorch index (`+cpu`); PyPI's arm64 torch is already CPU only.
+TORCH_PIN = 'torch==2.15.0+cpu' if platform.machine().lower() in {'x86_64', 'amd64'} else 'torch==2.15.0'
 DEMUCS_PIN = 'demucs==4.1.0'
+NUMPY_PIN = 'numpy==2.4.6'   # Demucs imports numpy but doesn't declare it; the newest that installs on the image's Python 3.11
 TORCH_INDEX = 'https://download.pytorch.org/whl/cpu'
 MODEL = 'htdemucs'
 MIN_MEMORY_GB = float(os.environ.get('WIZARD_MUSIC_DEMUCS_MIN_MEMORY_GB', '4'))
@@ -28,6 +31,8 @@ INSTALL_TIMEOUT = int(os.environ.get('WIZARD_MUSIC_DEMUCS_INSTALL_TIMEOUT', '180
 _lock = threading.Lock()
 _installing: threading.Thread | None = None
 _last_error = ''
+_failed_at = 0.0
+RETRY_INSTALL_AFTER_S = 3600
 
 
 def home(data_dir: Path) -> Path:
@@ -92,7 +97,7 @@ def unavailable_reason(data_dir: Path) -> str | None:
 
 
 def _install(data_dir: Path) -> None:
-    global _last_error
+    global _last_error, _failed_at
     h = home(data_dir)
     h.mkdir(parents=True, exist_ok=True)
     env = _env(data_dir)
@@ -100,8 +105,8 @@ def _install(data_dir: Path) -> None:
     py = venv / 'bin/python'
     steps = [
         [os.environ.get('WIZARD_MUSIC_DEMUCS_BASE_PYTHON', 'python3'), '-m', 'venv', str(venv)],
-        [str(py), '-m', 'pip', 'install', '--no-cache-dir', '-q', '--index-url', TORCH_INDEX, TORCH_PIN],
-        [str(py), '-m', 'pip', 'install', '--no-cache-dir', '-q', DEMUCS_PIN],
+        [str(py), '-m', 'pip', 'install', '--no-cache-dir', '-q', '--extra-index-url', TORCH_INDEX, TORCH_PIN],
+        [str(py), '-m', 'pip', 'install', '--no-cache-dir', '-q', DEMUCS_PIN, NUMPY_PIN],
     ]
     log = h / 'install.log'
     try:
@@ -121,10 +126,12 @@ def _install(data_dir: Path) -> None:
         _silence(wav)
         _run_demucs(str(py), data_dir, wav, probe / 'out')
         shutil.rmtree(probe, ignore_errors=True)
-        (h / '.ready').write_text(f'{TORCH_PIN} {DEMUCS_PIN} {MODEL}\n')
+        (h / '.ready').write_text(f'{TORCH_PIN} {DEMUCS_PIN} {NUMPY_PIN} {MODEL}\n')
         _last_error = ''
+        _failed_at = 0.0
     except Exception as e:  # noqa: BLE001 - any failure leaves the pass off and says why
-        _last_error = str(e)[-400:]
+        _last_error = 'Music-only pass could not be installed: ' + str(e)[-400:]
+        _failed_at = time.time()
 
 
 def _silence(wav: Path) -> None:
@@ -140,7 +147,7 @@ def ensure(data_dir: Path) -> None:
     if python(data_dir) or unavailable_reason(data_dir):
         return
     with _lock:
-        if _installing and _installing.is_alive():
+        if (_installing and _installing.is_alive()) or (_failed_at and time.time() - _failed_at < RETRY_INSTALL_AFTER_S):
             return
         _installing = threading.Thread(target=_install, args=(Path(data_dir),), name='music-demucs-install', daemon=True)
         _installing.start()

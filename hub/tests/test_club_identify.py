@@ -204,3 +204,14 @@ def test_short_clip_skips_the_separation(identify, tmp_path, monkeypatch):
     cap = identify.get_capture(cid)
     assert cap['status'] == 'no_match' and cap['duration_s'] < identify.SHORT_CLIP_S
     assert [a['outcome'] for a in cap['attempts'] if a['provider'] == 'demucs'] == ['skipped']
+
+
+def test_windows_agree_through_any_of_shazams_matches(identify):
+    # Real answers (Levels on the music-only stem): the first match differs per window, a later one agrees.
+    def hit(start, offsets):
+        raw = {'track': {'title': 'Levels', 'subtitle': 'Avicii'}, 'matches': [{'offset': o} for o in offsets]}
+        return {'start': start, 'title': 'Levels', 'artist': 'Avicii', 'positions': identify._positions(raw, start)}
+    sc = identify.consensus([hit(2.0, [86.5, 122.6, 140.1]), hit(3.25, [57.35, 87.75, 141.35])])
+    assert sc[('Levels', 'Avicii')] == {'windows': 2, 'agree': 2, 'score': 4, 'hits': 2}
+    far = identify.consensus([hit(2.0, [86.5]), hit(3.25, [20.0])])
+    assert far[('Levels', 'Avicii')]['agree'] == 0

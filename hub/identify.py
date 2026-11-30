@@ -277,14 +277,18 @@ def shazam_retrying(seg: Path) -> dict[str,Any]:
         _pause(wait)
     return res
 
-def _match_offset(raw: dict[str,Any]) -> float | None:
-    m=(raw.get('matches') or [None])[0] if isinstance(raw,dict) else None
-    try: return float(m.get('offset')) if isinstance(m,dict) and m.get('offset') is not None else None
-    except (TypeError, ValueError): return None
+def _positions(raw: dict[str,Any], start: float) -> list[float]:
+    """Where in the song this window starts, by each of Shazam's matches (offset minus the window's start). Shazam
+    lists several matching takes of the song, and the first one often differs between windows, so use all of them."""
+    out=[]
+    for m in (raw.get('matches') or []) if isinstance(raw,dict) else []:
+        try: out.append(float(m['offset'])-start)
+        except (TypeError, ValueError, KeyError): pass
+    return out
 
 def consensus(hits: list[dict[str,Any]]) -> dict[tuple[str,str],dict[str,Any]]:
-    """Per (title, artist): distinct windows that heard it, plus the largest group of those windows whose
-    offset-derived song position (Shazam's match offset minus the window start) agrees within AGREE_S."""
+    """Per (title, artist): distinct windows that heard it, plus the largest number of those windows that place the
+    clip at the same spot in the song (a shared match position within AGREE_S). Two passes on one window count once."""
     out={}
     for h in hits:
         k=(h['title'].strip(),(h.get('artist') or '').strip())
@@ -292,11 +296,11 @@ def consensus(hits: list[dict[str,Any]]) -> dict[tuple[str,str],dict[str,Any]]:
     scores={}
     for k,hs in out.items():
         starts={h['start'] for h in hs}
-        pos=[(h['offset']-h['start'],h['start']) for h in hs if h.get('offset') is not None]
-        agree=0   # distinct windows (two passes on one window count once) in the largest agreeing group
+        pos=[(p,h['start']) for h in hs for p in h.get('positions') or []]
+        agree=0
         for p,_ in pos: agree=max(agree,len({w for q,w in pos if abs(q-p)<=AGREE_S}))
         agree=agree if agree>=2 else 0
-        scores[k]={'windows':len(starts),'agree':agree,'score':len(starts)+agree}
+        scores[k]={'windows':len(starts),'agree':agree,'score':len(starts)+agree,'hits':len(hs)}
     return scores
 
 NORMAL_PASSES=[('normalized-window',None),('filtered-window','highpass=f=180,lowpass=f=6000')]
@@ -318,7 +322,7 @@ def club_pass(cid: str, src: Path, dur: float, passes: list[tuple[str,str|None]]
         if not leads:
             insert_attempt(cid,'shazamio','no_match',start=start,end=end,preprocess=preprocess,raw=sres.get('raw')); continue
         for lead in leads:
-            hits.append({'start':start,'end':end,'title':lead['title'],'artist':lead.get('artist') or '','offset':_match_offset(sres.get('raw') or {}),'lead':lead,'preprocess':preprocess})
+            hits.append({'start':start,'end':end,'title':lead['title'],'artist':lead.get('artist') or '','positions':_positions(sres.get('raw') or {},start),'lead':lead,'preprocess':preprocess})
     return hits,errors,len(answered)
 
 def club_record(cid: str, hits: list[dict[str,Any]], answered: int, min_agree: int=0) -> int:
@@ -327,13 +331,16 @@ def club_record(cid: str, hits: list[dict[str,Any]], answered: int, min_agree: i
     for h in hits:
         k=(h['title'].strip(),(h.get('artist') or '').strip()); sc=scores[k]
         insert_attempt(cid,'shazamio','match',start=h['start'],end=h['end'],preprocess=h['preprocess'],title=h['title'],artist=h['artist'],confidence=sc['score'],raw=dict(h['lead']['raw'] or {}, consensus=sc))
+    # Candidates go in best first (score, then how many lookups heard it), so equal scores keep that order.
+    for h in sorted(hits,key=lambda h:(-scores[(h['title'].strip(),(h.get('artist') or '').strip())]['score'],-scores[(h['title'].strip(),(h.get('artist') or '').strip())]['hits'])):
+        k=(h['title'].strip(),(h.get('artist') or '').strip()); sc=scores[k]
         if k in done or sc['agree']<min_agree: continue
         done.add(k)
         lead=h['lead']; c=enrich(lead.get('title'),lead.get('artist')); c.update({x:v for x,v in lead.items() if v and x!='raw'})
         c['confidence']=sc['score']
         cand=add_candidate(cid,c); added+=1
         if cand is None: continue
-        info=dict(sc, of=answered, preprocess=h['preprocess'])
+        info={'windows':sc['windows'],'agree':sc['agree'],'score':sc['score'],'of':answered,'preprocess':h['preprocess']}
         with DB_LOCK, connect() as con:
             r=con.execute('SELECT raw_json FROM candidates WHERE id=?',(cand,)).fetchone()
             try: rj=json.loads(r['raw_json'] or '{}') if r else {}
