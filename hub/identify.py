@@ -286,6 +286,12 @@ def _positions(raw: dict[str,Any], start: float) -> list[float]:
         except (TypeError, ValueError, KeyError): pass
     return out
 
+def _skew(raw: dict[str,Any]) -> float:
+    """How far the top match's speed and pitch are from what was heard (0 = the same recording at the same speed)."""
+    m=(raw.get('matches') or [None])[0] if isinstance(raw,dict) else None
+    try: return abs(float(m.get('timeskew') or 0))+abs(float(m.get('frequencyskew') or 0)) if isinstance(m,dict) else 1.0
+    except (TypeError, ValueError): return 1.0
+
 def consensus(hits: list[dict[str,Any]]) -> dict[tuple[str,str],dict[str,Any]]:
     """Per (title, artist): distinct windows that heard it, plus the largest number of those windows that place the
     clip at the same spot in the song (a shared match position within AGREE_S). Two passes on one window count once."""
@@ -300,7 +306,7 @@ def consensus(hits: list[dict[str,Any]]) -> dict[tuple[str,str],dict[str,Any]]:
         agree=0
         for p,_ in pos: agree=max(agree,len({w for q,w in pos if abs(q-p)<=AGREE_S}))
         agree=agree if agree>=2 else 0
-        scores[k]={'windows':len(starts),'agree':agree,'score':len(starts)+agree,'hits':len(hs)}
+        scores[k]={'windows':len(starts),'agree':agree,'score':len(starts)+agree,'hits':len(hs),'skew':round(min(h.get('skew',1.0) for h in hs),5)}
     return scores
 
 NORMAL_PASSES=[('normalized-window',None),('filtered-window','highpass=f=180,lowpass=f=6000')]
@@ -322,7 +328,7 @@ def club_pass(cid: str, src: Path, dur: float, passes: list[tuple[str,str|None]]
         if not leads:
             insert_attempt(cid,'shazamio','no_match',start=start,end=end,preprocess=preprocess,raw=sres.get('raw')); continue
         for lead in leads:
-            hits.append({'start':start,'end':end,'title':lead['title'],'artist':lead.get('artist') or '','positions':_positions(sres.get('raw') or {},start),'lead':lead,'preprocess':preprocess})
+            hits.append({'start':start,'end':end,'title':lead['title'],'artist':lead.get('artist') or '','positions':_positions(sres.get('raw') or {},start),'skew':_skew(sres.get('raw') or {}),'lead':lead,'preprocess':preprocess})
     return hits,errors,len(answered)
 
 def club_record(cid: str, hits: list[dict[str,Any]], answered: int, min_agree: int=0) -> int:
@@ -331,8 +337,12 @@ def club_record(cid: str, hits: list[dict[str,Any]], answered: int, min_agree: i
     for h in hits:
         k=(h['title'].strip(),(h.get('artist') or '').strip()); sc=scores[k]
         insert_attempt(cid,'shazamio','match',start=h['start'],end=h['end'],preprocess=h['preprocess'],title=h['title'],artist=h['artist'],confidence=sc['score'],raw=dict(h['lead']['raw'] or {}, consensus=sc))
-    # Candidates go in best first (score, then how many lookups heard it), so equal scores keep that order.
-    for h in sorted(hits,key=lambda h:(-scores[(h['title'].strip(),(h.get('artist') or '').strip())]['score'],-scores[(h['title'].strip(),(h.get('artist') or '').strip())]['hits'])):
+    # Candidates go in best first, so equal scores keep that order: score, then how many lookups heard it, then the
+    # smallest speed/pitch skew (Shazam sometimes names a DJ mix of the song, heard 2% fast, for the same fingerprint).
+    def rank(h):
+        sc=scores[(h['title'].strip(),(h.get('artist') or '').strip())]
+        return (-sc['score'],-sc['hits'],sc['skew'])
+    for h in sorted(hits,key=rank):
         k=(h['title'].strip(),(h.get('artist') or '').strip()); sc=scores[k]
         if k in done or sc['agree']<min_agree: continue
         done.add(k)

@@ -212,6 +212,24 @@ def test_windows_agree_through_any_of_shazams_matches(identify):
         raw = {'track': {'title': 'Levels', 'subtitle': 'Avicii'}, 'matches': [{'offset': o} for o in offsets]}
         return {'start': start, 'title': 'Levels', 'artist': 'Avicii', 'positions': identify._positions(raw, start)}
     sc = identify.consensus([hit(2.0, [86.5, 122.6, 140.1]), hit(3.25, [57.35, 87.75, 141.35])])
-    assert sc[('Levels', 'Avicii')] == {'windows': 2, 'agree': 2, 'score': 4, 'hits': 2}
+    assert {k: v for k, v in sc[('Levels', 'Avicii')].items() if k != 'skew'} == {'windows': 2, 'agree': 2, 'score': 4, 'hits': 2}
     far = identify.consensus([hit(2.0, [86.5]), hit(3.25, [20.0])])
     assert far[('Levels', 'Avicii')]['agree'] == 0
+
+
+def test_equal_scores_prefer_the_recording_heard_at_its_own_speed(identify, tmp_path, monkeypatch):
+    # Real answers: one window, normalized pass named a DJ mix (timeskew -0.022), filtered pass named the song (0.0008).
+    club(tmp_path)
+
+    def lookup(path, **kw):
+        name = Path(path).name
+        if not name.endswith('_3000.wav'): return NONE
+        if name.startswith('normalized'):
+            return {'ok': True, 'raw': {'track': {'title': 'This Is Me', 'subtitle': 'DJ Delta One'}, 'matches': [{'offset': 669.4, 'timeskew': -0.02204, 'frequencyskew': 0.00011}]}}
+        return {'ok': True, 'raw': {'track': {'title': 'San Frandisco', 'subtitle': 'Dom Dolla'}, 'matches': [{'offset': 59.4, 'timeskew': 0.00079, 'frequencyskew': -0.00064}]}}
+    monkeypatch.setattr(identify, 'shazam_lookup', lookup)
+    cid = clip(identify, 13)
+    identify.recognize(cid)
+    cap = identify.get_capture(cid)
+    assert [c['title'] for c in cap['candidates']] == ['San Frandisco', 'This Is Me']
+    assert identify.list_captures()[0]['best_title'] == 'San Frandisco'
