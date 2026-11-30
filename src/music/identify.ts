@@ -1,8 +1,9 @@
 import { musicApi, musicControl } from './MusicApp'
 import type { MusicTrack } from './engine'
 
-export type Candidate = { id: number; title: string; artist: string; provider: string; verdict?: string; art_url?: string; compare_url?: string; preview_url?: string; artwork_url?: string }
-export type Hunt = { id: string; created_at: string; status: string; retention_state?: string; best_title?: string; best_artist?: string; note?: string; last_error?: string; raw_sha256?: string; audio_url?: string; original_url?: string; export_url?: string; candidates?: Candidate[]; attempts?: { id: number; provider: string; outcome: string; preprocess?: string; error?: string }[] }
+export type Consensus = { windows: number; agree: number; score: number; of?: number; preprocess?: string }
+export type Candidate = { id: number; title: string; artist: string; provider: string; verdict?: string; confidence?: number | null; raw_json?: { consensus?: Consensus } | null; art_url?: string; compare_url?: string; preview_url?: string; artwork_url?: string }
+export type Hunt = { id: string; created_at: string; status: string; duration_s?: number | null; retention_state?: string; best_title?: string; best_artist?: string; note?: string; last_error?: string; raw_sha256?: string; audio_url?: string; original_url?: string; export_url?: string; candidates?: Candidate[]; attempts?: { id: number; provider: string; outcome: string; preprocess?: string; error?: string; segment_start_s?: number | null; segment_end_s?: number | null; confidence?: number | null }[] }
 export type CaptureResult = { id: string; blob: Blob; mime: string; startedAt: number; durationMs: number; partial?: boolean; meta?: { task?: string; geo?: Record<string, number>; note?: string; manualSubmit?: boolean } }
 export type CaptureHandle = { id: string; stop(): Promise<CaptureResult>; onLevel(fn: (value: number | { me?: number; them?: number }) => void): () => void }
 export type CapturePort = { start(options: Record<string, unknown>): Promise<CaptureHandle>; pending(): Promise<CaptureResult[]>; ack(id: string): Promise<unknown> }

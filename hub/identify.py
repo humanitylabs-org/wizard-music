@@ -154,11 +154,12 @@ def waveform(wav: Path, out: Path, points=120) -> None:
         peaks=[]
     out.write_text(json.dumps({'peaks':peaks,'points':len(peaks)}, separators=(',',':')))
 
-def shazam_lookup(seg: Path) -> dict[str,Any]:
+def shazam_lookup(seg: Path, one_try: bool=False) -> dict[str,Any]:
     py=Path(sys.executable); helper=APP_ROOT/'recognizers/shazam_lookup.py'
     if not py.exists(): return {'ok':False,'error':'shazamio venv missing; run setup'}
+    env=dict(os.environ, WIZARD_MUSIC_SHAZAM_ONE_TRY='1') if one_try else None
     try:
-        p=subprocess.run([str(py),str(helper),str(seg)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=SHAZAM_TIMEOUT)
+        p=subprocess.run([str(py),str(helper),str(seg)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=SHAZAM_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         return {'ok':False,'error':'shazamio timed out'}
     if p.returncode: return {'ok':False,'error':(p.stderr or p.stdout or f'exit {p.returncode}')[-4000:]}
@@ -216,6 +217,170 @@ def offsets(dur: float) -> list[float]:
         if all(abs(s-x)>1 for x in out): out.append(s)
     return out[:4]
 
+# ---- Identify in loud rooms (wizard-music#130, switch `club-identify`, off by default) -------------------------
+# Measured on 24 real club captures: 10 s windows at a 2 s step across the whole clip, a candidate's rank from how many
+# windows heard it and whether they place the clip at the same spot in the song, and, only when that finds nothing, the
+# same windows on htdemucs' "other" stem (counted only when 2+ windows agree: no false positives).
+CLUB_SWITCH='club-identify'
+WINDOW_S=10.0          # shazamio's signature is 10 s: a window is heard whole
+WINDOW_STEP_S=2.0
+SHORT_CLIP_S=12.0      # shorter than this: Hunts says longer clips match better
+AGREE_S=1.5            # two windows agree when they place the clip within this many seconds of the same song position
+SHAZAM_RETRIES=int(os.environ.get('WIZARD_MUSIC_SHAZAM_RETRIES','4'))
+SHAZAM_MAX_WAIT_S=30.0
+DEMUCS_INSTALL_WAIT_S=float(os.environ.get('WIZARD_MUSIC_DEMUCS_INSTALL_WAIT','600'))
+
+def switches_file() -> Path:
+    # The app server's switch store (server/switches.mjs): $WIZARD_SWITCHES_DIR or $DATA_DIR or /data.
+    return Path(os.environ.get('WIZARD_SWITCHES_DIR') or os.environ.get('DATA_DIR') or '/data')/'switches.json'
+
+def club_on() -> bool:
+    try: return json.loads(switches_file().read_text()).get(CLUB_SWITCH) is True
+    except (OSError, ValueError, AttributeError): return False
+
+def windows(dur: float) -> list[tuple[float,float]]:
+    """10 s windows every 2 s across the whole clip; the last one ends at the clip's end. A 13 s clip is heard 3 times."""
+    if not dur or dur<=WINDOW_S: return [(0.0, round(dur,2) if dur else WINDOW_S)]
+    starts=[]; s=0.0
+    while s+WINDOW_S<=dur+1e-6: starts.append(round(s,2)); s+=WINDOW_STEP_S
+    last=round(dur-WINDOW_S,2)
+    if last-starts[-1]>0.5: starts.append(last)
+    return [(s,round(s+WINDOW_S,2)) for s in starts]
+
+def _retry_wait(res: dict[str,Any], attempt: int) -> float | None:
+    """Seconds to wait before asking Shazam again, or None when this answer is final."""
+    backoff=min(SHAZAM_MAX_WAIT_S, 1.5*2**attempt)
+    if not res.get('ok'):
+        err=str(res.get('error') or '')+' '+json.dumps(res.get('raw') or '')[:400]
+        return backoff if ('FailedDecodeJson' in err or '429' in err or 'Too Many Requests' in err) else None
+    raw=res.get('raw') or {}
+    # A real answer always has `matches` (empty when Shazam doesn't know it; that one carries retryms: 12000 as a
+    # "keep listening" hint, not a limit). An answer without `matches` is a throttle or error body: wait as long as
+    # its retryms asks (at least the back-off) and ask again.
+    if isinstance(raw,dict) and 'matches' not in raw and not raw.get('track'):
+        try: return min(SHAZAM_MAX_WAIT_S, max(float(raw.get('retryms') or 0)/1000.0, backoff))
+        except (TypeError, ValueError): return backoff
+    return None
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+def shazam_retrying(seg: Path) -> dict[str,Any]:
+    """One Shazam answer for a window: FailedDecodeJson / 429 / a retryms answer are asked again with back-off."""
+    res={'ok':False,'error':'not asked'}
+    for attempt in range(SHAZAM_RETRIES+1):
+        res=shazam_lookup(seg, one_try=True)
+        wait=_retry_wait(res,attempt)
+        if wait is None or attempt==SHAZAM_RETRIES:
+            res['retries']=attempt
+            return res
+        _pause(wait)
+    return res
+
+def _match_offset(raw: dict[str,Any]) -> float | None:
+    m=(raw.get('matches') or [None])[0] if isinstance(raw,dict) else None
+    try: return float(m.get('offset')) if isinstance(m,dict) and m.get('offset') is not None else None
+    except (TypeError, ValueError): return None
+
+def consensus(hits: list[dict[str,Any]]) -> dict[tuple[str,str],dict[str,Any]]:
+    """Per (title, artist): distinct windows that heard it, plus the largest group of those windows whose
+    offset-derived song position (Shazam's match offset minus the window start) agrees within AGREE_S."""
+    out={}
+    for h in hits:
+        k=(h['title'].strip(),(h.get('artist') or '').strip())
+        out.setdefault(k,[]).append(h)
+    scores={}
+    for k,hs in out.items():
+        starts={h['start'] for h in hs}
+        pos=[(h['offset']-h['start'],h['start']) for h in hs if h.get('offset') is not None]
+        agree=0   # distinct windows (two passes on one window count once) in the largest agreeing group
+        for p,_ in pos: agree=max(agree,len({w for q,w in pos if abs(q-p)<=AGREE_S}))
+        agree=agree if agree>=2 else 0
+        scores[k]={'windows':len(starts),'agree':agree,'score':len(starts)+agree}
+    return scores
+
+NORMAL_PASSES=[('normalized-window',None),('filtered-window','highpass=f=180,lowpass=f=6000')]
+
+def club_pass(cid: str, src: Path, dur: float, passes: list[tuple[str,str|None]]) -> tuple[list[dict[str,Any]],int,int]:
+    """Every window of `src` through Shazam once per pass (with retries). Returns (hits, errors, windows answered)."""
+    hits=[]; errors=0; answered=set()
+    for (start,end),(preprocess,af) in [(w,ps) for w in windows(dur) for ps in passes]:
+        seg=capdir(cid)/f'{preprocess}_{int(start*1000)}.wav'
+        p=run([FFMPEG,'-hide_banner','-loglevel','error','-y','-ss',str(start),'-t',str(round(end-start,2)),'-i',str(src)]+(['-af',af] if af else [])+['-ac','1','-ar','44100',str(seg)],60)
+        if p.returncode: insert_attempt(cid,'ffmpeg','error',start=start,end=end,preprocess=preprocess,error=p.stderr.strip()); errors+=1; continue
+        sres=shazam_retrying(seg)
+        try: seg.unlink()
+        except OSError: pass
+        if not sres.get('ok'):
+            insert_attempt(cid,'shazamio','error',start=start,end=end,preprocess=preprocess,raw=sres,error=sres.get('error')); errors+=1; continue
+        answered.add(start)
+        leads=parse_shazam(sres.get('raw') or {})
+        if not leads:
+            insert_attempt(cid,'shazamio','no_match',start=start,end=end,preprocess=preprocess,raw=sres.get('raw')); continue
+        for lead in leads:
+            hits.append({'start':start,'end':end,'title':lead['title'],'artist':lead.get('artist') or '','offset':_match_offset(sres.get('raw') or {}),'lead':lead,'preprocess':preprocess})
+    return hits,errors,len(answered)
+
+def club_record(cid: str, hits: list[dict[str,Any]], answered: int, min_agree: int=0) -> int:
+    """Write each window's match with its consensus score; add the candidates that pass. Returns candidates added."""
+    scores=consensus(hits); added=0; done=set()
+    for h in hits:
+        k=(h['title'].strip(),(h.get('artist') or '').strip()); sc=scores[k]
+        insert_attempt(cid,'shazamio','match',start=h['start'],end=h['end'],preprocess=h['preprocess'],title=h['title'],artist=h['artist'],confidence=sc['score'],raw=dict(h['lead']['raw'] or {}, consensus=sc))
+        if k in done or sc['agree']<min_agree: continue
+        done.add(k)
+        lead=h['lead']; c=enrich(lead.get('title'),lead.get('artist')); c.update({x:v for x,v in lead.items() if v and x!='raw'})
+        c['confidence']=sc['score']
+        cand=add_candidate(cid,c); added+=1
+        if cand is None: continue
+        info=dict(sc, of=answered, preprocess=h['preprocess'])
+        with DB_LOCK, connect() as con:
+            r=con.execute('SELECT raw_json FROM candidates WHERE id=?',(cand,)).fetchone()
+            try: rj=json.loads(r['raw_json'] or '{}') if r else {}
+            except ValueError: rj={}
+            if not isinstance(rj,dict): rj={'raw':rj}
+            rj['consensus']=info
+            con.execute('UPDATE candidates SET confidence=?, raw_json=? WHERE id=?',(sc['score'],json.dumps(rj,ensure_ascii=False),cand))
+    return added
+
+def recognize_club(cid: str, raw: Path) -> None:
+    import separate
+    errors=0; answered=0
+    try:
+        _mp3,dur=prepare(cid,raw); wav=capdir(cid)/'normalized.wav'
+        hits,e,a=club_pass(cid,wav,dur,NORMAL_PASSES); errors+=e; answered+=a
+        found=club_record(cid,hits,a)
+        if not found and len(windows(dur))<2:
+            # A stem match needs two agreeing windows; a clip of 10 s or less has one, so don't spend the separation.
+            insert_attempt(cid,'demucs','skipped',preprocess='demucs-other',raw={'duration_s':dur},error='Clip too short for the music-only pass: it needs two 10 s windows')
+        elif not found:
+            # The music-only fallback runs only after the normal pass found nothing.
+            separate.ensure(DATA_DIR)
+            why=separate.unavailable_reason(DATA_DIR)
+            py=None if why else separate.wait_ready(DATA_DIR,DEMUCS_INSTALL_WAIT_S)
+            if not py:
+                insert_attempt(cid,'demucs','not_configured',preprocess='demucs-other',raw={'configured':False},error=why or separate.last_error() or 'Music-only pass is still installing; try again in a few minutes')
+            else:
+                t0=time.time(); outdir=capdir(cid)/'demucs'
+                try:
+                    stem=separate.separate(DATA_DIR,wav,outdir,'other')
+                    insert_attempt(cid,'demucs','ok',preprocess='demucs-other',raw={'seconds':round(time.time()-t0,1),'model':separate.MODEL})
+                    hits,e,a=club_pass(cid,stem,dur,[('demucs-other',None)]); errors+=e; answered+=a
+                    # A stem match counts only when 2+ windows place the clip at the same spot in the song.
+                    found=club_record(cid,hits,a,min_agree=2)
+                except Exception as ex:  # noqa: BLE001
+                    insert_attempt(cid,'demucs','error',preprocess='demucs-other',error=str(ex)[-600:]); errors+=1
+                finally:
+                    shutil.rmtree(outdir,ignore_errors=True)
+        insert_attempt(cid,'audd','not_configured',raw={'configured':False},error='AUDD_API_TOKEN not set')
+        insert_attempt(cid,'acrcloud','not_configured',raw={'configured':False},error='ACRCloud deferred; set credentials after signup')
+        with connect() as con: cnt=con.execute('SELECT COUNT(*) n FROM candidates WHERE capture_id=?',(cid,)).fetchone()['n']
+        if cnt: update_capture(cid,status='has_leads',last_error=None)
+        elif errors and not answered: update_capture(cid,status='error',last_error='recognition providers errored; audio is saved')
+        else: update_capture(cid,status='no_match',last_error=None)
+    except Exception as e:
+        insert_attempt(cid,'pipeline','error',error=str(e)); update_capture(cid,status='error',last_error=str(e))
+
 def recognize(cid: str) -> None:
     with connect() as con: row=con.execute('SELECT * FROM captures WHERE id=?',(cid,)).fetchone()
     if not row: return
@@ -223,6 +388,7 @@ def recognize(cid: str) -> None:
     if not raw.exists(): update_capture(cid,status='error',last_error='raw audio missing'); return
     if not online(): update_capture(cid,status='error',last_error=OFFLINE_ERROR); return
     update_capture(cid,status='hunting',last_error=None); errors=0; nomatch=0
+    if club_on(): return recognize_club(cid,raw)
     try:
         mp3,dur=prepare(cid,raw); starts=offsets(dur)
         # Every window gets every pass, also after a lead: other versions (a remix) often only show up later.
