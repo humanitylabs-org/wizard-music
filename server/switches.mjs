@@ -12,7 +12,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const SWITCHES = []
+export const SWITCHES = [
+  { id: 'club-identify', name: 'Identify in loud rooms', description: 'Identify listens to the whole clip in overlapping 10-second windows instead of one slice, ranks a match by how many windows heard it at the same spot in the song, and asks Shazam again when it is busy. When nothing matches, a box with enough memory and disk tries once more on the music alone (the crowd and voices taken out by Demucs, a one-time 1.5 GB install). Clips shorter than 12 seconds get a hint that longer ones match better. Off: Identify works as before.', default: false, issues: ['humanitylabs-org/wizard-music#130'] },
+]
 const CONTRACT = 'wizard.app-switches/1'
 const ROUTE = /^(?:\/[a-z0-9][a-z0-9-]{0,62})?\/api\/switches\/?$/
 const LOCAL = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
