@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+// wizard-os#1186: inside the Wizard phone app, Podcasts can take the phone's one player while Music's page stays loaded.
+// Coming back to Music must start it again the way a freshly opened Music does, and Play must never be refused.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NativeEngine, WebEngine, RESUME_AUTOPLAY_MS, type MusicTrack } from '../src/music/engine'
+
+const song = (n: number): MusicTrack => ({ id: 'yt:' + n, title: 'Song ' + n, artist: 'A', album: 'B', durationMs: 200000, stream: '/wizard-music/stream/yt:' + n, art: '/wizard-music/art/yt:' + n, source: 'youtube' })
+const QUEUE = [song(1), song(2), song(3)]
+type Cmd = { method: string; [k: string]: unknown }
+
+/** The phone player as Music sees it through the bridge; `answer` feeds a snapshot back. */
+function phone() {
+  const sent: Cmd[] = []
+  const bridge = { onmessage: null as null | ((e: { data: string }) => void), postMessage(raw: string) { sent.push(JSON.parse(raw)) } }
+  const answer = (o: Record<string, unknown>) => bridge.onmessage?.({ data: JSON.stringify({ sessionId: 'phone', ...o }) })
+  const ours = (o: Record<string, unknown> = {}) => answer({ queue: QUEUE, queueRevision: 3, index: 1, playing: true, wantPlaying: true, positionMs: 61000, durationMs: 200000, ...o })
+  /** What BackgroundAudioService answers an app that no longer owns the player. */
+  const taken = () => answer({ appId: 'wizard-music', index: -1, playing: false, wantPlaying: false, buffering: false, positionMs: 0, durationMs: 0, queueRevision: -1, queue: [] })
+  return { sent, bridge, ours, taken, methods: () => sent.map((c) => c.method) }
+}
+let visible = 'visible'
+function setVisible(v: 'visible' | 'hidden') { visible = v; document.dispatchEvent(new Event('visibilitychange')) }
+beforeEach(() => { visible = 'visible'; Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visible }) })
+afterEach(() => { vi.useRealTimers() })
+
+describe('Music takes the phone player back from Podcasts (wizard-os#1186)', () => {
+  it('back in view after a podcast took the player: Music loads its own song at its spot and plays', () => {
+    const p = phone(); const engine = new NativeEngine(p.bridge)
+    p.ours()
+    setVisible('hidden')
+    setVisible('visible')
+    p.sent.length = 0
+    p.taken()
+    const load = p.sent.find((c) => c.method === 'load')
+    expect(load).toBeTruthy()
+    expect((load!.queue as MusicTrack[]).map((t) => t.id)).toEqual(['yt:1', 'yt:2', 'yt:3'])
+    expect(load!.index).toBe(1)
+    expect(load!.positionMs).toBe(61000)
+    expect(p.methods()).not.toContain('pause')
+    expect(engine.snapshot()).toMatchObject({ index: 1, wantPlaying: true, error: '' })
+  })
+
+  it('paused before the podcast: coming back leaves the podcast playing and shows the song paused', () => {
+    const p = phone(); const engine = new NativeEngine(p.bridge)
+    p.ours({ playing: false, wantPlaying: false })
+    setVisible('hidden'); setVisible('visible')
+    p.sent.length = 0
+    p.taken()
+    expect(p.methods()).not.toContain('load')
+    const s = engine.snapshot()
+    expect(s.queue[s.index]?.title).toBe('Song 2')
+    expect(s).toMatchObject({ playing: false, wantPlaying: false, stale: false, reconnecting: false, error: '' })
+    engine.toggle()
+    expect(p.sent.at(-1)).toMatchObject({ method: 'load', index: 1, positionMs: 61000 })
+  })
+
+  it('taken while Music is on screen: no fight for the player; Play, Next and a queued song load Music again', () => {
+    const p = phone(); const engine = new NativeEngine(p.bridge)
+    p.ours()
+    p.sent.length = 0
+    p.taken(); p.taken()
+    expect(p.methods().filter((m) => m !== 'state')).toEqual([])
+    expect(engine.snapshot().queue).toHaveLength(3)
+    engine.pause(); engine.seek(5000); engine.setVolume(0.5)
+    expect(p.methods().filter((m) => m !== 'state')).toEqual([])
+    engine.play()
+    expect(p.sent.at(-1)).toMatchObject({ method: 'load', index: 1, positionMs: 5000 })
+    p.ours({ index: 1 })
+    p.taken()
+    engine.next()
+    expect(p.sent.filter((c) => c.method === 'load').at(-1)).toMatchObject({ index: 2 })
+    p.ours({ index: 2 })
+    p.taken()
+    engine.jump(0)
+    expect(p.sent.filter((c) => c.method === 'load').at(-1)).toMatchObject({ index: 0 })
+    expect(p.sent.filter((c) => c.method === 'load').at(-1)).not.toHaveProperty('positionMs')
+  })
+
+  it('once Music has the player again, Play and Pause go to the player as before', () => {
+    const p = phone(); const engine = new NativeEngine(p.bridge)
+    p.ours(); p.taken(); engine.play(); p.ours()
+    engine.pause(); engine.play()
+    expect(p.methods().slice(-2)).toEqual(['pause', 'play'])
+  })
+
+  it('more than 30 minutes since Music last played: coming back does not start it by itself', () => {
+    vi.useFakeTimers()
+    const p = phone(); new NativeEngine(p.bridge)
+    p.ours()
+    setVisible('hidden')
+    vi.advanceTimersByTime(RESUME_AUTOPLAY_MS + 1000)
+    setVisible('visible')
+    p.sent.length = 0
+    p.taken()
+    expect(p.methods()).not.toContain('load')
+  })
+
+  it('a phone player that restarted (new session) is not mistaken for another app taking it', () => {
+    const p = phone(); const engine = new NativeEngine(p.bridge)
+    p.ours()
+    p.sent.length = 0
+    p.bridge.onmessage?.({ data: JSON.stringify({ sessionId: 'new', queue: [], queueRevision: 0, index: -1, playing: false }) })
+    expect(engine.snapshot().queue).toEqual([])
+    engine.play()
+    expect(p.sent.at(-1)?.method).toBe('play')
+  })
+})
+
+describe('web player: a pause another app caused is undone when Music comes back (wizard-os#1186)', () => {
+  function audio() {
+    const el = Object.assign(new EventTarget(), { paused: true, ended: false, currentTime: 0, duration: 200, volume: 1, preload: '', src: '', plays: 0,
+      play() { el.paused = false; el.plays++; el.dispatchEvent(new Event('play')); return Promise.resolve() },
+      pause() { el.paused = true; el.dispatchEvent(new Event('pause')) }, load() {}, removeAttribute() {} })
+    return el
+  }
+  async function playingEngine() {
+    const el = audio()
+    const engine = new WebEngine(el as unknown as HTMLAudioElement, async () => new Response('{}'))
+    await engine.load(QUEUE, 0, null)
+    el.dispatchEvent(new Event('playing'))
+    return { el, engine }
+  }
+
+  it('the system paused it (another app took the audio): back in view it plays again', async () => {
+    const { el } = await playingEngine()
+    setVisible('hidden')
+    el.pause() // the podcast took the audio focus
+    const before = el.plays
+    setVisible('visible')
+    expect(el.plays).toBe(before + 1)
+    expect(el.paused).toBe(false)
+  })
+
+  it('you paused it yourself: coming back keeps it paused', async () => {
+    const { el, engine } = await playingEngine()
+    engine.pause()
+    setVisible('hidden'); setVisible('visible')
+    expect(el.paused).toBe(true)
+  })
+
+  it('more than 30 minutes later: coming back keeps it paused', async () => {
+    const { el, engine } = await playingEngine()
+    el.pause()
+    engine.resumeAfterHandOff(Date.now() + RESUME_AUTOPLAY_MS + 1000)
+    expect(el.paused).toBe(true)
+  })
+})
