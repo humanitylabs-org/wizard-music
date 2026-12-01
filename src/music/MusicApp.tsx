@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { browserSessionStore, EMPTY_SNAPSHOT, musicEngine, NativeEngine, playedTracks, readSession, WebEngine, type MusicEngine, type MusicSnapshot, type MusicStation, type MusicTrack } from './engine'
+import { browserSessionStore, EMPTY_SNAPSHOT, insidePlayerShell, moveToPhonePlayer, musicEngine, NativeEngine, phonePlayerPresent, playedTracks, readSession, WebEngine, type MusicEngine, type MusicSnapshot, type MusicStation, type MusicTrack } from './engine'
 import { hostedAudioBridge } from './backgroundAudio'
 if (typeof window !== 'undefined' && !window.WizardNativeMusic) window.WizardNativeMusic = hostedAudioBridge()
 import { shareSong } from './share'
@@ -89,17 +89,43 @@ function engineIfStarted(): MusicEngine | null {
   return createdEngine
 }
 function startEngine(): MusicEngine {
+  const moved = moveToPhonePlayer()
   createdEngine = musicEngine()
+  if (moved) noteEngineStarted()
   return createdEngine
 }
 const startListeners = new Set<() => void>()
 function noteEngineStarted() { for (const listener of [...startListeners]) listener() }
+
+/** Ask the shell for the phone's player again: on a tap, on coming back into view, and twice a second for a minute. */
+const PHONE_PLAYER_WATCH_MS = 60_000
+function watchForPhonePlayer() {
+  if (!insidePlayerShell()) return
+  const since = Date.now()
+  let timer = 0
+  const stop = () => {
+    window.clearInterval(timer)
+    document.removeEventListener('pointerdown', ask, true)
+    document.removeEventListener('visibilitychange', ask)
+  }
+  function ask() {
+    if (createdEngine && !(createdEngine instanceof WebEngine)) { stop(); return }
+    if (moveToPhonePlayer()) { createdEngine = musicEngine(); noteEngineStarted(); stop(); return }
+    if (timer && Date.now() - since > PHONE_PLAYER_WATCH_MS) { window.clearInterval(timer); timer = 0 }
+  }
+  timer = window.setInterval(ask, 500)
+  // Capture: the shell is asked before the tap's own play handler runs, so that play already goes to the phone.
+  document.addEventListener('pointerdown', ask, true)
+  document.addEventListener('visibilitychange', ask)
+}
 
 /** After a Wizard restart or an app update, pick up the last song, spot, queue and station. */
 export function restoreMusicSession(): boolean {
   if (typeof window === 'undefined' || createdEngine) return false
   const session = readSession(browserSessionStore())
   const engine = startEngine()
+  // Settled on the in-page player because the shell had not admitted Music yet: keep asking (wizard-music#137).
+  if (engine instanceof WebEngine) watchForPhonePlayer()
   if (engine instanceof NativeEngine) {
     // The phone's player outlives this page but not an app update; refill it only if it came back empty.
     if (session) void engine.restoreIfEmpty(session)
@@ -107,10 +133,22 @@ export function restoreMusicSession(): boolean {
     return Boolean(session)
   }
   if (!session || !(engine instanceof WebEngine)) return false
+  if (phonePlayerPresent()) {
+    // In the phone app the song belongs on the phone's player: give the shell a moment to admit Music before
+    // anything plays inside the page (a move hands the saved session over itself).
+    window.setTimeout(() => {
+      if (createdEngine !== engine || engine.snapshot().index >= 0) return
+      engine.resume(session)
+      noteEngineStarted()
+    }, PHONE_ADMIT_GRACE_MS)
+    return true
+  }
   engine.resume(session)
   noteEngineStarted()
   return true
 }
+/** How long a restore in the phone app waits for the shell to admit Music before it plays inside the page. */
+const PHONE_ADMIT_GRACE_MS = 3000
 
 /** Box switches for this page (wizard.app-switches/1, read through api/view/switches), cached on the device. */
 let switchStates: SwitchStates = cachedSwitches(browserSessionStore())
