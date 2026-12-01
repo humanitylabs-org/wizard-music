@@ -21,6 +21,25 @@ const SHELL = `<!doctype html><meta name=viewport content="width=device-width"><
 const s = { owner: 'wizard-music', sessionId: 'phone', tracks: [], index: -1, rev: 0, want: false, pos: 0, log: [] }
 window.__phone = s
 window.WizBackgroundAudio = { canAttach: () => true }
+// The shell parks a window on another desk exactly like this (wizard-ux web/app.js frameSetHidden).
+window.frameSetHidden = function (f, hidden) {
+  const d = f.contentDocument; if (!d || d.location.href === 'about:blank') return
+  if (!d.__wosVis) {
+    d.__wosVis = { hidden: false }
+    Object.defineProperty(d, 'hidden', { configurable: true, get: () => d.__wosVis.hidden || document.hidden })
+    Object.defineProperty(d, 'visibilityState', { configurable: true, get: () => (d.__wosVis.hidden || document.hidden) ? 'hidden' : 'visible' })
+  }
+  if (d.__wosVis.hidden === hidden) return
+  d.__wosVis.hidden = hidden
+  if (!document.hidden) d.dispatchEvent(new Event('visibilitychange'))
+}
+/** The whole phone page goes hidden or visible (screen off/on, leaving the Wizard app): every document hears it. */
+window.__pageHidden = (h) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => h })
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => h ? 'hidden' : 'visible' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  document.querySelector('iframe').contentDocument.dispatchEvent(new Event('visibilitychange'))
+}
 setInterval(() => { if (s.want && s.index >= 0) s.pos += 1000 }, 1000)
 /** Podcasts starts an episode: it owns the player now and Music's queue is gone (adopt + load). */
 window.__podcastPlays = () => { s.owner = 'wizard-podcasts'; s.tracks = [{ id: 'ep:1', title: 'A podcast episode' }]; s.index = 0; s.rev++; s.want = true; s.pos = 0 }
@@ -69,7 +88,11 @@ assert.equal(tracks.length, 4, 'needs four library songs')
 await ctx.route(/\/wizard-music\/api\/(play|station)$/, (r) => r.fulfill({ json: { tracks, index: 0, station: null } }))
 
 const title = '.music-now .music-deck-slide:not(.side) h2'
-const setHidden = (h) => f.evaluate((h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => h ? 'hidden' : 'visible' }); document.dispatchEvent(new Event('visibilitychange')) }, h)
+/** You swipe to another desk (true) or back to Music's desk (false), the way the shell parks windows. */
+const setHidden = (h) => page.evaluate((h) => window.frameSetHidden(document.querySelector('iframe.appframe'), h), h)
+/** The screen goes off (true) / on (false), or you leave the Wizard app and come back. */
+const screen = (h) => page.evaluate((h) => window.__pageHidden(h), h)
+const shellRefresh = () => f.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
 const phone = () => page.evaluate(() => { const s = window.__phone; return { owner: s.owner, want: s.want, song: s.tracks[s.index]?.title, pos: s.pos } })
 const look = () => f.evaluate(() => ({
   title: document.querySelector('.music-now .music-deck-slide:not(.side) h2')?.textContent || document.querySelector('.music-mini h3, .music-mini strong, .music-mini-title')?.textContent || null,
@@ -136,6 +159,38 @@ if ((await look()).playLabel) {
     const q = await phone()
     check('in view: Play takes it back', q.owner === 'wizard-music' && q.want && q.song === song2, q)
   }
+}
+// 4. Same desk: Music playing, a podcast starts next to it. Shell refresh, screen off/on and leaving the app and coming
+//    back must all leave the podcast playing (the tester's failing cases on the earlier tries).
+{
+  const v0 = await look()
+  if (v0.playLabel === 'Play') { await f.locator('.music-now .music-play').click(); await settle(1500) }
+  check('same desk: Music plays first', (await phone()).owner === 'wizard-music' && (await phone()).want, await phone())
+  await page.evaluate(() => window.__podcastPlays()); await settle(2500)
+  await shellRefresh(); await settle(1500)
+  check('same desk: shell refresh leaves the podcast', (await phone()).owner === 'wizard-podcasts', await phone())
+  for (let i = 0; i < 2; i++) { await screen(true); await settle(800); await screen(false); await settle(2000) }
+  check('same desk: screen off and on (twice) leaves the podcast', (await phone()).owner === 'wizard-podcasts', await phone())
+  await screen(true); await settle(800); await shellRefresh(); await screen(false); await settle(2000); await shellRefresh(); await settle(1500)
+  check('same desk: leaving the Wizard app and coming back leaves the podcast', (await phone()).owner === 'wizard-podcasts', await phone())
+  check('same desk: Music shows its song paused', (await look()).playLabel === 'Play', await look())
+  // Then you switch away and back to Music: the podcast started while Music was on screen, so it still is not taken.
+  await setHidden(true); await settle(1500); await setHidden(false); await settle()
+  check('same desk: switching away and back later still leaves that podcast', (await phone()).owner === 'wizard-podcasts', await phone())
+  await page.screenshot({ path: shots + (old ? '/same-desk-before.png' : '/same-desk-after.png') })
+}
+// 5. Music playing, you swipe to the Podcasts desk, the screen goes off and on there, a podcast starts, you swipe back.
+{
+  await f.locator('.music-now .music-play').click(); await settle(2000)
+  await setHidden(true); await settle(500)
+  await screen(true); await settle(800); await screen(false); await settle(800)
+  check('other desk: screen off and on there does not take it (Music is not even showing)', (await phone()).owner === 'wizard-music', await phone())
+  await page.evaluate(() => window.__podcastPlays()); await settle(1500)
+  await screen(true); await settle(800); await screen(false); await settle(1500)
+  check('other desk: podcast keeps playing while you stay there', (await phone()).owner === 'wizard-podcasts', await phone())
+  await setHidden(false); await settle()
+  const p = await phone()
+  check('other desk: swiping back to Music starts Music again', p.owner === 'wizard-music' && p.want && p.song === song2, p)
 }
 check('no page errors', errors.length === 0, errors)
 await browser.close()

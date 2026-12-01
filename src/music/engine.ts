@@ -116,6 +116,29 @@ export class SessionSaver {
   }
 }
 /** Whether a saved session should start playing again by itself (it was playing and you're back soon). */
+/**
+ * Music's own window is out of view while the phone page itself is showing: you switched to another desk or window
+ * (the Wizard shell parks an app off screen as hidden, wizard-ux app.js frameSetHidden). The screen going off, leaving
+ * the Wizard app, or the shell's routine refresh are not this: Music is still the window you are looking at (wizard-os#1186).
+ */
+export function ownWindowAway(doc: Document = document): boolean {
+  const shell = (doc as Document & { __wosVis?: { hidden?: unknown } }).__wosVis
+  if (shell && typeof shell.hidden === 'boolean') return shell.hidden
+  if (doc.visibilityState !== 'hidden') return false
+  try { const w = doc.defaultView; return !!w && w.parent !== w && w.parent.document.visibilityState !== 'hidden' } catch { return false }
+}
+
+/** Calls `leave` when you switch away from Music's own window and `back` when you switch to it again (see ownWindowAway). */
+export function watchOwnWindow(leave: () => void, back: () => void, doc: Document = document) {
+  let away = ownWindowAway(doc)
+  doc.addEventListener('visibilitychange', () => {
+    const now = ownWindowAway(doc)
+    if (now === away || (!now && doc.visibilityState === 'hidden')) return
+    away = now
+    if (now) leave(); else back()
+  })
+}
+
 export function resumeAutoplay(session: SavedSession, now = Date.now()) { return session.playing && now - session.savedAt < RESUME_AUTOPLAY_MS }
 
 /** The songs played before the current one, oldest first, with their queue positions (for jump). */
@@ -227,7 +250,8 @@ export class WebEngine implements MusicEngine {
     audio.addEventListener('ended', () => this.advance(1, true))
     audio.addEventListener('playing', () => { this.failures = 0; this.systemPausedAt = 0 })
     // Your own pause clears wantPlaying first, so a pause while it is still set came from outside (another app's audio).
-    audio.addEventListener('pause', () => { if (this.wantPlaying && !audio.ended && this.current()) this.systemPausedAt = Date.now() })
+    // Only while you are in another window: what happens with Music on screen stays as it is (wizard-os#1186).
+    audio.addEventListener('pause', () => { if (this.wantPlaying && !audio.ended && this.current() && typeof document !== 'undefined' && ownWindowAway()) this.systemPausedAt = Date.now() })
     audio.addEventListener('error', () => {
       if (!audio.src) return
       // Nothing to skip to (a saved mix, the last song of a queue): stop with a retry instead of a silent no-load.
@@ -252,14 +276,8 @@ export class WebEngine implements MusicEngine {
       window.addEventListener('pagehide', () => this.saveSession(true))
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.saveSession(true) })
     }
-    if (typeof document !== 'undefined') {
-      // Only a real return counts: the shell also sends visibilitychange while Music is in view (its routine refresh).
-      let away = false
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') { away = true; return }
-        if (away) { away = false; this.resumeAfterHandOff() }
-      })
-    }
+    // Only switching to Music counts: not the shell's routine refresh, not the screen going off and on.
+    if (typeof document !== 'undefined') watchOwnWindow(() => { this.systemPausedAt = 0 }, () => this.resumeAfterHandOff())
   }
 
   /**
@@ -500,10 +518,12 @@ export class NativeEngine implements MusicEngine {
   private taken = false
   /** When Music last knew its song was meant to be playing on the phone player. */
   private wantedAt = 0
-  /** Music just came back into view: the next answer decides whether it takes the player back. */
+  /** You just switched back to Music: the next answer decides whether it takes the player back. */
   private comeback = false
-  /** Music is out of view (hidden), so the next visible is a real return. */
-  private away = false
+  /** Music still had the player when you switched away from it (a podcast started on screen next to Music is not taken back). */
+  private leftOwning = false
+  /** The answer to the read sent as you switched away is still due. */
+  private leaving = false
 
   constructor(bridge: NativeMusicBridge, store: SessionStore | null = null) {
     this.bridge = bridge
@@ -520,10 +540,14 @@ export class NativeEngine implements MusicEngine {
     }
     if (typeof document !== 'undefined') {
       // Out of sight the player keeps going but nobody asks it; coming back must never flash the old song.
+      // Only switching to Music (another desk or window, then Music) may take the player back; never the shell's routine
+      // refresh, the screen going off and on, or leaving the Wizard app with Music showing (wizard-os#1186).
+      watchOwnWindow(
+        () => { this.comeback = false; this.leftOwning = !this.taken; this.leaving = true; void this.send('state') },
+        () => { this.comeback = this.leftOwning; this.leftOwning = false; this.leaving = false },
+      )
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') { this.comeback = false; this.away = true; this.markStale(); return }
-        // Only a real return counts: the shell also sends visibilitychange while Music is in view (its routine refresh).
-        if (this.away) { this.away = false; this.comeback = true }
+        if (document.visibilityState === 'hidden') { this.markStale(); return }
         if (this.state.stale) this.refresh(); else this.send('state')
       })
       window.addEventListener('pageshow', () => this.refresh())
@@ -636,10 +660,13 @@ export class NativeEngine implements MusicEngine {
   }
 
   private accept(value: NativeSnapshot) {
+    const leaving = this.leaving
+    this.leaving = false
     const identity = value as NativeSnapshot & { sessionId?: string; volume?: number }
     if (identity.sessionId && identity.sessionId !== this.sessionId) { this.sessionId = identity.sessionId; this.queueRevision = -1; this.state = { ...EMPTY_SNAPSHOT, engine: "native" } }
     // The player answers an app that does not own it with an empty queue at revision -1 (another app took it).
     if (Array.isArray(value.queue) && value.queue.length === 0 && value.queueRevision === -1 && this.state.queue[this.state.index]) {
+      if (leaving) this.leftOwning = false // it was taken while Music was still on screen
       this.takenAway()
       return
     }
