@@ -31,7 +31,7 @@ view:
     build: npm ci && npm run build
     dist: dist
 health: /health
-provides: [music]
+provides: [music, background-audio]
 voice_routes:
   - words: [music, shazam]
     open: "?view=identify&listen=1"

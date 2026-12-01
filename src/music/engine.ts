@@ -261,7 +261,31 @@ export class WebEngine implements MusicEngine {
   }
 
   /** Track changes, queue changes and play/pause save at once; the playing position at most every few seconds. */
-  saveSession(force = false) { this.saver.save(this.state, this.wantPlaying, force) }
+  saveSession(force = false) { if (!this.retired) this.saver.save(this.state, this.wantPlaying, force) }
+
+  /** Set once the phone's player took over: this one stays silent and never writes the session again. */
+  private retired = false
+  /**
+   * The phone's player takes over (wizard-music#137): stop here for good and give it this session, playing only
+   * if you wanted music on. Null when nothing was loaded.
+   */
+  handOver(): SavedSession | null {
+    const track = this.current()
+    const session: SavedSession | null = track ? { v: 1, queue: [...this.state.queue], index: this.state.index, station: this.state.station,
+      positionMs: Math.max(0, Math.round(this.pendingSeekMs ?? this.audio.currentTime * 1000) || this.state.positionMs || 0), playing: this.wantPlaying, savedAt: Date.now() } : null
+    this.wantPlaying = false
+    this.pendingSeekMs = null
+    this.retired = true
+    this.audio.pause()
+    this.audio.removeAttribute('src')
+    try { this.audio.load() } catch { /* jsdom */ }
+    const media = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined
+    if (media) {
+      for (const action of ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto'] as MediaSessionAction[]) { try { media.setActionHandler(action, null) } catch { /* partial support */ } }
+      try { media.metadata = null; media.playbackState = 'none' } catch { /* read-only on some shells */ }
+    }
+    return session
+  }
 
   /** Pick up where the last session left off: same queue, song, spot and station. Returns whether it is playing. */
   resume(session: SavedSession, now = Date.now()): boolean {
@@ -385,7 +409,7 @@ export class WebEngine implements MusicEngine {
 
   /** Media Session play state: Android's media controls read it, and the Wizard OS shell checks it before reloading. */
   private markPlaying(playing: boolean): boolean {
-    const session = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined
+    const session = typeof navigator !== 'undefined' && !this.retired ? navigator.mediaSession : undefined
     if (session) { try { session.playbackState = playing ? 'playing' : 'paused' } catch { /* read-only on some shells */ } }
     return playing
   }
@@ -410,6 +434,19 @@ export class WebEngine implements MusicEngine {
 }
 
 // --------------------------------------------------------------- Native engine
+/**
+ * A song as the phone's player takes it: full addresses with no media ticket. The ticket (`?t=`, media-ticket.mjs)
+ * is only for a sandboxed page; the phone app plays and shows art only from Music's plain stream/art paths and
+ * refuses any address with a query ("Untrusted track"), so a ticketed queue never reached Android's media player
+ * (wizard-music#137).
+ */
+export function phoneMediaUrl(path: string): string {
+  const url = new URL(absoluteMusicUrl(path))
+  if (/\/(?:stream|art)\/[^/]+$/.test(url.pathname)) url.searchParams.delete('t')
+  return url.toString()
+}
+function phoneTrack(track: MusicTrack): MusicTrack { return { ...track, stream: phoneMediaUrl(track.stream), art: phoneMediaUrl(track.art) } }
+
 type NativeMessage = { data: string }
 export type NativeMusicBridge = { postMessage(value: string): void | Promise<void>; onmessage: ((event: NativeMessage) => void) | null }
 type NativeSnapshot = Partial<Omit<MusicSnapshot, 'queue' | 'station' | 'engine'>> & { queue?: MusicTrack[]; queueRevision?: number; station?: MusicStation | null }
@@ -574,7 +611,7 @@ export class NativeEngine implements MusicEngine {
   private async sendLoad(queue: MusicTrack[], index: number, station: MusicStation | null) {
     await this.send('load', {
       index,
-      queue: queue.map((track) => ({ ...track, stream: absoluteMusicUrl(track.stream), art: absoluteMusicUrl(track.art) })),
+      queue: queue.map(phoneTrack),
       station: station ? { ...station, more: absoluteMusicUrl(station.more) } : null,
     })
   }
@@ -585,7 +622,7 @@ export class NativeEngine implements MusicEngine {
   next() { this.send('next') }
   previous() { this.send('previous') }
   jump(index: number) { this.send('jump', { index }) }
-  enqueueNext(track: MusicTrack) { this.send('enqueueNext', { track: { ...track, stream: absoluteMusicUrl(track.stream), art: absoluteMusicUrl(track.art) } }) }
+  enqueueNext(track: MusicTrack) { this.send('enqueueNext', { track: phoneTrack(track) }) }
   removeCurrent() { this.send('removeCurrent') }
   stop() {
     this.userLoaded = true // a pending restore must not refill what you just closed
@@ -612,12 +649,53 @@ export class NativeEngine implements MusicEngine {
 }
 
 let engine: MusicEngine | null = null
+/** The phone's player, if the Wizard shell admits this page to it right now. */
+function phoneBridge(): NativeMusicBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  const bridge = window.WizardNativeMusic ||= hostedAudioBridge()
+  return bridge && typeof bridge.postMessage === 'function' ? bridge : undefined
+}
 export function musicEngine(): MusicEngine {
   if (engine) return engine
-  const bridge = typeof window !== 'undefined' ? (window.WizardNativeMusic ||= hostedAudioBridge()) : undefined
-  engine = bridge && typeof bridge.postMessage === 'function' ? new NativeEngine(bridge, browserSessionStore()) : new WebEngine(undefined, undefined, browserSessionStore())
+  const bridge = phoneBridge()
+  engine = bridge ? new NativeEngine(bridge, browserSessionStore()) : new WebEngine(undefined, undefined, browserSessionStore())
   engine.setLevel(readLevel(browserSessionStore()))
   return engine
+}
+/** Whether Music runs inside a Wizard shell that has a phone player (one that may admit Music a moment later). */
+export function insidePlayerShell(): boolean {
+  try {
+    if (typeof window === 'undefined' || window.parent === window) return false
+    return Boolean((window.parent as Window & { WizBackgroundAudio?: unknown }).WizBackgroundAudio)
+  } catch { return false }
+}
+/** Whether the Wizard shell around Music runs in the phone app, which has its own media player (Android or iPhone). */
+export function phonePlayerPresent(): boolean {
+  try {
+    if (!insidePlayerShell()) return false
+    const host = window.parent as Window & { wizardAudioPort?: { postMessage?: unknown }; webkit?: { messageHandlers?: { wizardAudio?: unknown } } }
+    return Boolean(host.wizardAudioPort?.postMessage || host.webkit?.messageHandlers?.wizardAudio)
+  } catch { return false }
+}
+/**
+ * The shell can admit Music's window to the phone's player a moment after the page started (a cold start of the
+ * phone app, its app list or window registration landing late). Music must not stay on the in-page player for the
+ * life of the page then: that one never shows in Android's media notification (wizard-music#137). Once the shell
+ * admits it, the queue, song, spot and station move to the phone's player and the in-page one goes silent for good.
+ * Returns the phone's engine when it moved now, else null.
+ */
+export function moveToPhonePlayer(): NativeEngine | null {
+  if (!(engine instanceof WebEngine)) return null
+  const bridge = phoneBridge()
+  if (!bridge) return null
+  const web = engine
+  // Nothing loaded yet (a restore still waiting for the shell): the saved session goes over as it is.
+  const session = web.handOver() ?? readSession(browserSessionStore())
+  const native = new NativeEngine(bridge, browserSessionStore())
+  native.setLevel(web.level())
+  engine = native
+  if (session) void native.restoreIfEmpty(session)
+  return native
 }
 export function browserSessionStore(): SessionStore | null {
   try { return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null } catch { return null }
