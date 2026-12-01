@@ -252,7 +252,14 @@ export class WebEngine implements MusicEngine {
       window.addEventListener('pagehide', () => this.saveSession(true))
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.saveSession(true) })
     }
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.resumeAfterHandOff() })
+    if (typeof document !== 'undefined') {
+      // Only a real return counts: the shell also sends visibilitychange while Music is in view (its routine refresh).
+      let away = false
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { away = true; return }
+        if (away) { away = false; this.resumeAfterHandOff() }
+      })
+    }
   }
 
   /**
@@ -458,6 +465,8 @@ export class NativeEngine implements MusicEngine {
   private wantedAt = 0
   /** Music just came back into view: the next answer decides whether it takes the player back. */
   private comeback = false
+  /** Music is out of view (hidden), so the next visible is a real return. */
+  private away = false
 
   constructor(bridge: NativeMusicBridge, store: SessionStore | null = null) {
     this.bridge = bridge
@@ -475,8 +484,9 @@ export class NativeEngine implements MusicEngine {
     if (typeof document !== 'undefined') {
       // Out of sight the player keeps going but nobody asks it; coming back must never flash the old song.
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') { this.comeback = false; this.markStale(); return }
-        this.comeback = true
+        if (document.visibilityState === 'hidden') { this.comeback = false; this.away = true; this.markStale(); return }
+        // Only a real return counts: the shell also sends visibilitychange while Music is in view (its routine refresh).
+        if (this.away) { this.away = false; this.comeback = true }
         if (this.state.stale) this.refresh(); else this.send('state')
       })
       window.addEventListener('pageshow', () => this.refresh())

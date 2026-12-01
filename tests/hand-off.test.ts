@@ -76,6 +76,15 @@ describe('Music takes the phone player back from Podcasts (wizard-os#1186)', () 
     expect(p.sent.filter((c) => c.method === 'load').at(-1)).not.toHaveProperty('positionMs')
   })
 
+  it("the shell's routine refresh (visibilitychange while Music stays in view) never takes the player back", () => {
+    const p = phone(); const engine = new NativeEngine(p.bridge)
+    p.ours()
+    p.taken()
+    for (let i = 0; i < 3; i++) { setVisible('visible'); p.taken() }
+    expect(p.methods()).not.toContain('load')
+    expect(engine.snapshot()).toMatchObject({ playing: false, wantPlaying: false })
+  })
+
   it('once Music has the player again, Play and Pause go to the player as before', () => {
     const p = phone(); const engine = new NativeEngine(p.bridge)
     p.ours(); p.taken(); engine.play(); p.ours()
@@ -129,6 +138,13 @@ describe('web player: a pause another app caused is undone when Music comes back
     setVisible('visible')
     expect(el.plays).toBe(before + 1)
     expect(el.paused).toBe(false)
+  })
+
+  it("the shell's routine refresh while Music stays in view does not restart it", async () => {
+    const { el } = await playingEngine()
+    el.pause() // another app took the audio while Music is on screen
+    setVisible('visible'); setVisible('visible')
+    expect(el.paused).toBe(true)
   })
 
   it('you paused it yourself: coming back keeps it paused', async () => {

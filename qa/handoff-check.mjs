@@ -126,8 +126,10 @@ else {
 // 3. The podcast takes over while Music stays on screen: Music does not fight for it, and Play takes it back.
 if ((await look()).playLabel) {
   await page.evaluate(() => window.__podcastPlays()); await settle(3000)
+  // The shell's routine refresh while Music is in view (wizard-ux app-client refreshNow): a visibilitychange while visible.
+  for (let i = 0; i < 2; i++) { await f.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))); await settle(1500) }
   const p = await phone(), v = await look()
-  check('in view: Music does not grab the player back by itself', p.owner === 'wizard-podcasts', p)
+  check('in view: Music does not grab the player back by itself, also not on the shell refresh', p.owner === 'wizard-podcasts', p)
   check('in view: Music shows its song paused', v.title === song2 && v.playLabel === 'Play', v)
   if (v.playLabel) {
     await f.locator('.music-now .music-play').click(); await settle()
