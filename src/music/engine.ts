@@ -116,6 +116,29 @@ export class SessionSaver {
   }
 }
 /** Whether a saved session should start playing again by itself (it was playing and you're back soon). */
+/**
+ * Music's own window is out of view while the phone page itself is showing: you switched to another desk or window
+ * (the Wizard shell parks an app off screen as hidden, wizard-ux app.js frameSetHidden). The screen going off, leaving
+ * the Wizard app, or the shell's routine refresh are not this: Music is still the window you are looking at (wizard-os#1186).
+ */
+export function ownWindowAway(doc: Document = document): boolean {
+  const shell = (doc as Document & { __wosVis?: { hidden?: unknown } }).__wosVis
+  if (shell && typeof shell.hidden === 'boolean') return shell.hidden
+  if (doc.visibilityState !== 'hidden') return false
+  try { const w = doc.defaultView; return !!w && w.parent !== w && w.parent.document.visibilityState !== 'hidden' } catch { return false }
+}
+
+/** Calls `leave` when you switch away from Music's own window and `back` when you switch to it again (see ownWindowAway). */
+export function watchOwnWindow(leave: () => void, back: () => void, doc: Document = document) {
+  let away = ownWindowAway(doc)
+  doc.addEventListener('visibilitychange', () => {
+    const now = ownWindowAway(doc)
+    if (now === away || (!now && doc.visibilityState === 'hidden')) return
+    away = now
+    if (now) leave(); else back()
+  })
+}
+
 export function resumeAutoplay(session: SavedSession, now = Date.now()) { return session.playing && now - session.savedAt < RESUME_AUTOPLAY_MS }
 
 /** The songs played before the current one, oldest first, with their queue positions (for jump). */
@@ -193,6 +216,8 @@ export class WebEngine implements MusicEngine {
   private wantPlaying = false
   /** Consecutive tracks that failed to load. */
   private failures = 0
+  /** When something else stopped the music you wanted on (another app took the audio), wizard-os#1186. */
+  private systemPausedAt = 0
 
   constructor(audio: HTMLAudioElement = new Audio(), fetchImpl: FetchLike = (...args) => fetch(...args), store: SessionStore | null = null) {
     this.audio = audio
@@ -223,7 +248,10 @@ export class WebEngine implements MusicEngine {
     audio.addEventListener('playing', () => this.set({ buffering: false, error: '' }))
     audio.addEventListener('canplay', () => this.set({ buffering: false }))
     audio.addEventListener('ended', () => this.advance(1, true))
-    audio.addEventListener('playing', () => { this.failures = 0 })
+    audio.addEventListener('playing', () => { this.failures = 0; this.systemPausedAt = 0 })
+    // Your own pause clears wantPlaying first, so a pause while it is still set came from outside (another app's audio).
+    // Only while you are in another window: what happens with Music on screen stays as it is (wizard-os#1186).
+    audio.addEventListener('pause', () => { if (this.wantPlaying && !audio.ended && this.current() && typeof document !== 'undefined' && ownWindowAway()) this.systemPausedAt = Date.now() })
     audio.addEventListener('error', () => {
       if (!audio.src) return
       // Nothing to skip to (a saved mix, the last song of a queue): stop with a retry instead of a silent no-load.
@@ -248,6 +276,19 @@ export class WebEngine implements MusicEngine {
       window.addEventListener('pagehide', () => this.saveSession(true))
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.saveSession(true) })
     }
+    // Only switching to Music counts: not the shell's routine refresh, not the screen going off and on.
+    if (typeof document !== 'undefined') watchOwnWindow(() => { this.systemPausedAt = 0 }, () => this.resumeAfterHandOff())
+  }
+
+  /**
+   * Back in view after another app took the audio (a podcast inside Wizard): play again, by the same rule a freshly
+   * opened Music uses for its saved song (it was playing in the last 30 minutes). wizard-os#1186.
+   */
+  resumeAfterHandOff(now = Date.now()) {
+    const at = this.systemPausedAt
+    if (!at || !this.wantPlaying || !this.audio.paused || !this.current()) return
+    this.systemPausedAt = 0
+    if (now - at < RESUME_AUTOPLAY_MS) this.play()
   }
 
   snapshot() { return this.state }
@@ -470,6 +511,19 @@ export class NativeEngine implements MusicEngine {
   private markAnswered!: () => void
   /** Anything you start yourself wins over an in-flight restore. */
   private userLoaded = false
+  /**
+   * Another app (Podcasts) took the phone's one player and Music's queue left it (wizard-os#1186). Music keeps its
+   * song on screen, paused, and loads it again on Play instead of sending commands the player refuses.
+   */
+  private taken = false
+  /** When Music last knew its song was meant to be playing on the phone player. */
+  private wantedAt = 0
+  /** You just switched back to Music: the next answer decides whether it takes the player back. */
+  private comeback = false
+  /** Music still had the player when you switched away from it (a podcast started on screen next to Music is not taken back). */
+  private leftOwning = false
+  /** The answer to the read sent as you switched away is still due. */
+  private leaving = false
 
   constructor(bridge: NativeMusicBridge, store: SessionStore | null = null) {
     this.bridge = bridge
@@ -486,7 +540,16 @@ export class NativeEngine implements MusicEngine {
     }
     if (typeof document !== 'undefined') {
       // Out of sight the player keeps going but nobody asks it; coming back must never flash the old song.
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.markStale(); else if (this.state.stale) this.refresh() })
+      // Only switching to Music (another desk or window, then Music) may take the player back; never the shell's routine
+      // refresh, the screen going off and on, or leaving the Wizard app with Music showing (wizard-os#1186).
+      watchOwnWindow(
+        () => { this.comeback = false; this.leftOwning = !this.taken; this.leaving = true; void this.send('state') },
+        () => { this.comeback = this.leftOwning; this.leftOwning = false; this.leaving = false },
+      )
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { this.markStale(); return }
+        if (this.state.stale) this.refresh(); else this.send('state')
+      })
       window.addEventListener('pageshow', () => this.refresh())
       window.addEventListener('focus', () => { if (this.state.stale) this.refresh() })
     }
@@ -566,9 +629,47 @@ export class NativeEngine implements MusicEngine {
     })
   }
 
+  /** Another app has the player now: keep Music's song here, paused; coming back into view may take it back. */
+  private takenAway() {
+    const resume = this.comeback && this.wantedAt > 0 && Date.now() - this.wantedAt < RESUME_AUTOPLAY_MS
+    this.comeback = false
+    this.taken = true
+    this.queueRevision = -1
+    this.acceptCount++
+    this.clearOnNextAccept = 0
+    // No session save: the saved song stays as it was, so a freshly opened Music picks it up the same way.
+    this.state = { ...this.state, playing: false, wantPlaying: false, buffering: false, stale: false, reconnecting: false, error: '' }
+    this.heard = true; this.markAnswered()
+    this.emitter.emit(this.state)
+    if (resume) void this.takeBack(this.state.index, true)
+  }
+  /** Load Music's own queue into the player again (taking it from the other app), at `index`, and play it. */
+  private async takeBack(index: number, play: boolean) {
+    const { queue, station } = this.state
+    if (!queue.length) return
+    const at = Math.max(0, Math.min(queue.length - 1, index))
+    const positionMs = at === this.state.index ? Math.max(0, Math.round(this.state.positionMs)) : 0
+    const from = Math.max(0, at - 40)
+    this.userLoaded = true
+    this.taken = false
+    this.state = { ...this.state, index: at, positionMs, wantPlaying: play, buffering: play, error: '' }
+    this.emitter.emit(this.state)
+    try { await this.sendLoad(queue.slice(from, from + 100), at - from, station, positionMs) } catch { return }
+    if (!play) this.pause()
+    if (this.gain * this.ceiling < 1) this.sendGain()
+  }
+
   private accept(value: NativeSnapshot) {
+    const leaving = this.leaving
+    this.leaving = false
     const identity = value as NativeSnapshot & { sessionId?: string; volume?: number }
     if (identity.sessionId && identity.sessionId !== this.sessionId) { this.sessionId = identity.sessionId; this.queueRevision = -1; this.state = { ...EMPTY_SNAPSHOT, engine: "native" } }
+    // The player answers an app that does not own it with an empty queue at revision -1 (another app took it).
+    if (Array.isArray(value.queue) && value.queue.length === 0 && value.queueRevision === -1 && this.state.queue[this.state.index]) {
+      if (leaving) this.leftOwning = false // it was taken while Music was still on screen
+      this.takenAway()
+      return
+    }
     if (typeof identity.volume === "number") {
       // The player reports what it plays (gain × level); keep the gain inside the level.
       this.gain = Math.min(1, Math.max(0, identity.volume / this.ceiling))
@@ -577,6 +678,13 @@ export class NativeEngine implements MusicEngine {
     }
     const patch: Partial<MusicSnapshot> = {}
     if (Array.isArray(value.queue)) { patch.queue = value.queue; this.queueRevision = value.queueRevision ?? this.queueRevision }
+    if (identity.sessionId !== undefined || Array.isArray(value.queue)) {
+      this.taken = false
+      // Paused (by you, or by the phone) means it stays paused when Music comes back.
+      const wants = value.wantPlaying ?? value.playing
+      if (wants !== undefined) this.wantedAt = wants ? Date.now() : 0
+      this.comeback = false
+    }
     for (const key of ['index', 'playing', 'wantPlaying', 'buffering', 'positionMs', 'durationMs', 'error'] as const) {
       if (value[key] !== undefined) (patch as Record<string, unknown>)[key] = value[key]
     }
@@ -608,30 +716,50 @@ export class NativeEngine implements MusicEngine {
     this.userLoaded = true
     await this.sendLoad(queue, index, station)
   }
-  private async sendLoad(queue: MusicTrack[], index: number, station: MusicStation | null) {
+  private async sendLoad(queue: MusicTrack[], index: number, station: MusicStation | null, positionMs = 0) {
+    this.wantedAt = Date.now()
     await this.send('load', {
       index,
+      ...(positionMs > 0 ? { positionMs } : {}),
       queue: queue.map(phoneTrack),
       station: station ? { ...station, more: absoluteMusicUrl(station.more) } : null,
     })
   }
-  play() { this.send('play') }
-  pause() { this.send('pause') }
-  toggle() { this.send((this.state.wantPlaying ?? this.state.playing) ? 'pause' : 'play') }
-  seek(ms: number) { this.send('seek', { positionMs: Math.max(0, Math.round(ms)) }); this.state = { ...this.state, positionMs: ms }; this.emitter.emit(this.state) }
-  next() { this.send('next') }
-  previous() { this.send('previous') }
-  jump(index: number) { this.send('jump', { index }) }
-  enqueueNext(track: MusicTrack) { this.send('enqueueNext', { track: phoneTrack(track) }) }
-  removeCurrent() { this.send('removeCurrent') }
+  // While another app holds the player, these act on Music's own queue and Play loads it again (wizard-os#1186).
+  play() { if (this.taken) { void this.takeBack(this.state.index, true); return } this.wantedAt = Date.now(); this.send('play') }
+  pause() { if (this.taken) return; this.wantedAt = 0; this.send('pause') }
+  toggle() { if (this.taken) { this.play(); return } if (this.state.wantPlaying ?? this.state.playing) this.pause(); else this.play() }
+  seek(ms: number) { if (!this.taken) this.send('seek', { positionMs: Math.max(0, Math.round(ms)) }); this.state = { ...this.state, positionMs: ms }; this.emitter.emit(this.state) }
+  next() { if (this.taken) { if (this.state.index + 1 < this.state.queue.length) void this.takeBack(this.state.index + 1, true); return } this.send('next') }
+  previous() { if (this.taken) { void this.takeBack(this.state.positionMs > 4000 ? this.state.index : this.state.index - 1, true); return } this.send('previous') }
+  jump(index: number) { if (this.taken) { void this.takeBack(index, true); return } this.send('jump', { index }) }
+  enqueueNext(track: MusicTrack) {
+    if (this.taken) {
+      const queue = this.state.queue.filter((item, position) => item.id !== track.id || position <= this.state.index)
+      queue.splice(this.state.index + 1, 0, track)
+      this.state = { ...this.state, queue }; this.emitter.emit(this.state); return
+    }
+    this.send('enqueueNext', { track: phoneTrack(track) })
+  }
+  removeCurrent() {
+    if (this.taken) {
+      const queue = this.state.queue.filter((_, position) => position !== this.state.index)
+      this.state = { ...this.state, queue, index: Math.min(this.state.index, queue.length - 1), positionMs: 0 }; this.emitter.emit(this.state); return
+    }
+    this.send('removeCurrent')
+  }
   stop() {
     this.userLoaded = true // a pending restore must not refill what you just closed
-    void this.send('stop')
+    if (!this.taken) void this.send('stop')
+    this.taken = false
     this.state = { ...EMPTY_SNAPSHOT, engine: 'native' }
     try { this.saver.store?.removeItem(SESSION_KEY) } catch { /* storage blocked */ }
     this.emitter.emit(this.state)
   }
-  removeUpcoming(ids: string[]) { this.send('removeUpcoming', { ids }) }
+  removeUpcoming(ids: string[]) {
+    if (this.taken) { const drop = new Set(ids); this.state = { ...this.state, queue: this.state.queue.filter((t, i) => i <= this.state.index || !drop.has(t.id)) }; this.emitter.emit(this.state); return }
+    this.send('removeUpcoming', { ids })
+  }
   private gain = 1
   private ceiling = 1
   volume() { return this.gain }
@@ -645,7 +773,7 @@ export class NativeEngine implements MusicEngine {
     if (this.heard) this.sendGain()
   }
   private heard = false
-  private sendGain() { this.send('volume', { value: Math.round(this.gain * this.ceiling * 1000) / 1000 }) }
+  private sendGain() { if (this.taken) return; this.send('volume', { value: Math.round(this.gain * this.ceiling * 1000) / 1000 }) }
 }
 
 let engine: MusicEngine | null = null
