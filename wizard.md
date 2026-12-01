@@ -2,7 +2,7 @@
 wizard: 0.2
 id: wizard-music
 name: Music
-version: 0.2.0-test.36
+version: 0.2.0-test.37
 type: service
 category: app
 voice_names: [music, songs, music player, wizard music]
@@ -31,7 +31,7 @@ view:
     build: npm ci && npm run build
     dist: dist
 health: /health
-provides: [music]
+provides: [music, background-audio]
 voice_routes:
   - words: [music, shazam]
     open: "?view=identify&listen=1"
