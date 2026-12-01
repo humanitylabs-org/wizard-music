@@ -10,7 +10,7 @@
   "categories": [
     "media"
   ],
-  "tipi_version": 120,
+  "tipi_version": 121,
   "version": "0.2.0-test.38",
   "source": "https://github.com/humanitylabs-org/wizard-music",
   "exposable": false,
