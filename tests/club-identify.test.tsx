@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Identify in loud rooms (wizard-music#130, switch club-identify): Hunts says short clips match better and shows how
-// many windows heard each match; with the switch off the sheet is unchanged.
+// Identify in loud rooms (wizard-music#130, on for everyone): Hunts says short clips match better and shows how
+// many windows heard each match.
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -14,7 +14,7 @@ const hunt = (duration_s: number, status = 'has_leads') => ({
 })
 let root: Root | undefined
 
-async function render(on: boolean, h: ReturnType<typeof hunt>) {
+async function render(h: ReturnType<typeof hunt>) {
   vi.resetModules()
   localStorage.clear()
   const transaction = () => {
@@ -28,7 +28,7 @@ async function render(on: boolean, h: ReturnType<typeof hunt>) {
   vi.stubGlobal('WzSheet', { open: (d: HTMLDialogElement) => d.setAttribute('open', ''), close: (d: HTMLDialogElement) => d.removeAttribute('open') })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body })
-    if (url.includes('/api/view/switches')) return ok({ switches: [{ id: 'club-identify', on }] })
+    if (url.includes('/api/view/switches')) return ok({ switches: [] })
     if (url.endsWith('/captures')) return ok({ captures: [h] })
     if (url.includes('/captures/')) return ok(h)
     return ok({})
@@ -47,26 +47,16 @@ async function render(on: boolean, h: ReturnType<typeof hunt>) {
 
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals() })
 
-it('switch on: a short unmatched clip says longer clips match better, in the list and the sheet', async () => {
-  const { list, sheet } = await render(true, hunt(7.2, 'no_match'))
+it('a short unmatched clip says longer clips match better, in the list and the sheet', async () => {
+  const { list, sheet } = await render(hunt(7.2, 'no_match'))
   expect(list).toContain('No match · audio kept · Longer clips match better')
   expect(sheet).toContain('This clip is 7 seconds. Longer clips match better: 12 seconds or more.')
   expect(sheet).toContain('2–12 s')
 })
 
-it('switch on: a match shows how many windows heard it and its score', async () => {
-  const { sheet } = await render(true, hunt(13.2))
+it('a match shows how many windows heard it and its score', async () => {
+  const { sheet } = await render(hunt(13.2))
   expect(sheet).toContain('Heard in 3 of 3 windows · same spot in the song')
   expect(sheet).toContain('score 5')
   expect(sheet).not.toContain('Longer clips match better')
-})
-
-it('switch off: nothing new in Hunts', async () => {
-  const { list, sheet } = await render(false, hunt(7.2, 'no_match'))
-  expect(list).not.toContain('Longer clips')
-  expect(sheet).not.toContain('Longer clips')
-  expect(sheet).not.toContain('2–12 s')
-  const matched = await render(false, hunt(13.2))
-  expect(matched.sheet).not.toContain('Heard in')
-  expect(matched.sheet).not.toContain('score')
 })
