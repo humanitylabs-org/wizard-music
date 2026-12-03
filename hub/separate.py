@@ -1,4 +1,4 @@
-"""Music-only stem for Identify's last try (wizard-music#130, switch `club-identify`).
+"""Music-only stem for Identify's last try (wizard-music#130).
 
 htdemucs splits a loud club clip into drums, bass, vocals and "other"; Shazam often still knows the song from the
 "other" stem (synths, keys, pads) once the crowd and the PA's boom are gone. Torch and Demucs are about 1.5 GB, so they

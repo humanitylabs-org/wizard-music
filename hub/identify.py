@@ -171,32 +171,8 @@ def parse_shazam(raw: dict[str,Any]) -> list[dict[str,Any]]:
     if not isinstance(tr,dict) or not tr.get('title'): return []
     share=tr.get('share') if isinstance(tr.get('share'),dict) else {}; images=tr.get('images') if isinstance(tr.get('images'),dict) else {}
     # Shazam sends no confidence: matches[].frequencyskew/timeskew are skews around 0 and stay in the
-    # raw response. score_shazam() sets the confidence from how many lookups heard this version.
+    # raw response. club_record() sets the confidence from the windows' consensus.
     return [{'title':tr.get('title'),'artist':tr.get('subtitle') or '', 'provider':'shazam','source':'shazamio','source_url':share.get('href'),'artwork_url':images.get('coverarthq') or images.get('coverart'),'confidence':None,'raw':raw}]
-
-def score_shazam(cid: str) -> None:
-    """Confidence = share of this capture's answered Shazam lookups (every window and pass) that heard
-    the version, so the version heard most leads the candidates."""
-    with DB_LOCK, connect() as con:
-        answered=con.execute("SELECT COUNT(*) FROM attempts WHERE capture_id=? AND provider='shazamio' AND outcome IN ('match','no_match')",(cid,)).fetchone()[0]
-        if not answered: return
-        rows=con.execute("SELECT TRIM(matched_title) t, TRIM(COALESCE(matched_artist,'')) a, COUNT(*) n FROM attempts WHERE capture_id=? AND provider='shazamio' AND outcome='match' AND COALESCE(matched_title,'')!='' GROUP BY 1,2",(cid,)).fetchall()
-        for r in rows:
-            conf=round(r['n']/answered,3)
-            con.execute("UPDATE attempts SET confidence=? WHERE capture_id=? AND provider='shazamio' AND outcome='match' AND TRIM(matched_title)=? AND TRIM(COALESCE(matched_artist,''))=?",(conf,cid,r['t'],r['a']))
-            con.execute("UPDATE candidates SET confidence=? WHERE capture_id=? AND provider='shazam' AND title=? AND COALESCE(artist,'')=?",(conf,cid,r['t'],r['a']))
-
-def audd_lookup(seg):
-    # Paid providers remain explicitly disabled in the public default.
-    return {'ok':False,'not_configured':True,'error':'AudD disabled; paid provider requires separate setup'}
-
-def parse_audd(raw: dict[str,Any]) -> list[dict[str,Any]]:
-    if raw.get('status')!='success' or not raw.get('result'): return []
-    r=raw.get('result') or {}; apple=r.get('apple_music') if isinstance(r.get('apple_music'),dict) else {}; spotify=r.get('spotify') if isinstance(r.get('spotify'),dict) else {}
-    art=None; prev=None
-    if isinstance(apple.get('artwork'),dict) and apple['artwork'].get('url'): art=apple['artwork']['url'].replace('{w}','600').replace('{h}','600')
-    if isinstance(apple.get('previews'),list) and apple.get('previews'): prev=apple['previews'][0].get('url')
-    return [{'title':r.get('title') or '', 'artist':r.get('artist') or '', 'provider':'audd','source':'audd','source_url':apple.get('url') or spotify.get('external_urls',{}).get('spotify'), 'preview_url':prev, 'artwork_url':art, 'confidence':None, 'raw':raw}]
 
 def prepare(cid: str, raw: Path) -> tuple[Path,float]:
     out=capdir(cid); wav=out/'normalized.wav'; mp3=out/'normalized.mp3'
@@ -207,21 +183,10 @@ def prepare(cid: str, raw: Path) -> tuple[Path,float]:
     dur=ffprobe_duration(wav); wave=out/'waveform.json'; waveform(wav,wave); update_capture(cid, normalized_path=str(mp3), waveform_path=str(wave), duration_s=dur)
     return mp3,dur
 
-def offsets(dur: float) -> list[float]:
-    starts=[0.0]
-    if dur>14: starts.append(max(0.0,min(6.0,dur-12.0)))
-    if dur>22: starts.append(max(0.0,dur-16.0))
-    out=[]
-    for s in starts:
-        s=round(float(s),2)
-        if all(abs(s-x)>1 for x in out): out.append(s)
-    return out[:4]
-
-# ---- Identify in loud rooms (wizard-music#130, switch `club-identify`, off by default) -------------------------
+# ---- Identify in loud rooms (wizard-music#130, on for everyone) ------------------------------------------------
 # Measured on 24 real club captures: 10 s windows at a 2 s step across the whole clip, a candidate's rank from how many
 # windows heard it and whether they place the clip at the same spot in the song, and, only when that finds nothing, the
 # same windows on htdemucs' "other" stem (counted only when 2+ windows agree: no false positives).
-CLUB_SWITCH='club-identify'
 WINDOW_S=10.0          # shazamio's signature is 10 s: a window is heard whole
 WINDOW_STEP_S=2.0
 SHORT_CLIP_S=12.0      # shorter than this: Hunts says longer clips match better
@@ -229,14 +194,6 @@ AGREE_S=1.5            # two windows agree when they place the clip within this 
 SHAZAM_RETRIES=int(os.environ.get('WIZARD_MUSIC_SHAZAM_RETRIES','4'))
 SHAZAM_MAX_WAIT_S=30.0
 DEMUCS_INSTALL_WAIT_S=float(os.environ.get('WIZARD_MUSIC_DEMUCS_INSTALL_WAIT','600'))
-
-def switches_file() -> Path:
-    # The app server's switch store (server/switches.mjs): $WIZARD_SWITCHES_DIR or $DATA_DIR or /data.
-    return Path(os.environ.get('WIZARD_SWITCHES_DIR') or os.environ.get('DATA_DIR') or '/data')/'switches.json'
-
-def club_on() -> bool:
-    try: return json.loads(switches_file().read_text()).get(CLUB_SWITCH) is True
-    except (OSError, ValueError, AttributeError): return False
 
 def windows(dur: float) -> list[tuple[float,float]]:
     """10 s windows every 2 s across the whole clip; the last one ends at the clip's end. A 13 s clip is heard 3 times."""
@@ -404,53 +361,8 @@ def recognize(cid: str) -> None:
     raw=Path(row['raw_path'])
     if not raw.exists(): update_capture(cid,status='error',last_error='raw audio missing'); return
     if not online(): update_capture(cid,status='error',last_error=OFFLINE_ERROR); return
-    update_capture(cid,status='hunting',last_error=None); errors=0; nomatch=0
-    if club_on(): return recognize_club(cid,raw)
-    try:
-        mp3,dur=prepare(cid,raw); starts=offsets(dur)
-        # Every window gets every pass, also after a lead: other versions (a remix) often only show up later.
-        passes=[('normalized-window',None),('filtered-window','highpass=f=180,lowpass=f=6000')]
-        for start in starts:
-            seglen=min(16.0,max(4.0,dur-start)) if dur else 16.0
-            for preprocess,af in passes:
-                name=f'seg_{int(start*1000)}.mp3' if af is None else f'filtered_{int(start*1000)}.mp3'
-                seg=capdir(cid)/name
-                cmd=[FFMPEG,'-hide_banner','-loglevel','error','-y','-ss',str(start),'-t',str(seglen),'-i',str(mp3)]+(['-af',af] if af else [])+['-codec:a','libmp3lame','-q:a','3',str(seg)]
-                p=run(cmd,60)
-                if p.returncode: insert_attempt(cid,'ffmpeg','error',start=start,end=start+seglen,preprocess=preprocess,error=p.stderr.strip()); errors+=1; continue
-                sres=shazam_lookup(seg)
-                if not sres.get('ok'):
-                    insert_attempt(cid,'shazamio','error',start=start,end=start+seglen,preprocess=preprocess,raw=sres,error=sres.get('error')); errors+=1
-                else:
-                    leads=parse_shazam(sres.get('raw') or {})
-                    if leads:
-                        for lead in leads:
-                            insert_attempt(cid,'shazamio','match',start=start,end=start+seglen,preprocess=preprocess,title=lead.get('title'),artist=lead.get('artist'),raw=sres.get('raw'))
-                            c=enrich(lead.get('title'),lead.get('artist')); c.update({k:v for k,v in lead.items() if v and k!='raw'}); add_candidate(cid,c)
-                    else:
-                        insert_attempt(cid,'shazamio','no_match',start=start,end=start+seglen,preprocess=preprocess,raw=sres.get('raw')); nomatch+=1
-                time.sleep(1.2)
-                if af is not None: continue
-                ares=audd_lookup(seg)
-                if ares.get('not_configured'):
-                    if start==starts[0]: insert_attempt(cid,'audd','not_configured',raw={'configured':False},error='AUDD_API_TOKEN not set')
-                elif not ares.get('ok'):
-                    insert_attempt(cid,'audd','error',start=start,end=start+seglen,preprocess=preprocess,raw=ares,error=ares.get('error')); errors+=1
-                else:
-                    leads=parse_audd(ares.get('raw') or {})
-                    if leads:
-                        for lead in leads:
-                            insert_attempt(cid,'audd','match',start=start,end=start+seglen,preprocess=preprocess,title=lead.get('title'),artist=lead.get('artist'),confidence=lead.get('confidence'),raw=ares.get('raw')); add_candidate(cid,lead)
-                    else:
-                        insert_attempt(cid,'audd','no_match',start=start,end=start+seglen,preprocess=preprocess,raw=ares.get('raw')); nomatch+=1
-        score_shazam(cid)
-        insert_attempt(cid,'acrcloud','not_configured',raw={'configured':False},error='ACRCloud deferred; set credentials after signup')
-        with connect() as con: cnt=con.execute('SELECT COUNT(*) n FROM candidates WHERE capture_id=?',(cid,)).fetchone()['n']
-        if cnt: update_capture(cid,status='has_leads',last_error=None)
-        elif errors and not nomatch: update_capture(cid,status='error',last_error='recognition providers errored; audio is saved')
-        else: update_capture(cid,status='no_match',last_error=None)
-    except Exception as e:
-        insert_attempt(cid,'pipeline','error',error=str(e)); update_capture(cid,status='error',last_error=str(e))
+    update_capture(cid,status='hunting',last_error=None)
+    recognize_club(cid,raw)
 
 def worker_loop() -> None:
     while not STOP.is_set():

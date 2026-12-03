@@ -1,4 +1,4 @@
-"""Identify in loud rooms (wizard-music#130, switch club-identify): windows, consensus, retries, music-only fallback."""
+"""Identify in loud rooms (wizard-music#130, on for everyone): windows, consensus, retries, music-only fallback."""
 import importlib
 import io
 import json
@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 @pytest.fixture
 def identify(tmp_path, monkeypatch):
     monkeypatch.setenv('WIZARD_MUSIC_HUB_HOME', str(tmp_path))
-    monkeypatch.setenv('WIZARD_SWITCHES_DIR', str(tmp_path))
     import identify as module
     module = importlib.reload(module)
     module.init_db()
@@ -27,10 +26,6 @@ def identify(tmp_path, monkeypatch):
     monkeypatch.setattr(module, '_pause', lambda s: sleeps.append(s))
     module._sleeps = sleeps
     return module
-
-
-def club(tmp_path, on=True):
-    (tmp_path / 'switches.json').write_text(json.dumps({'club-identify': on}))
 
 
 def clip(identify, seconds):
@@ -60,21 +55,7 @@ def test_windows_cover_the_whole_clip(identify):
     assert identify.windows(23.3)[-1][1] == 23.3
 
 
-def test_switch_off_keeps_the_old_pipeline(identify, tmp_path, monkeypatch):
-    club(tmp_path, False)
-    calls = []
-    monkeypatch.setattr(identify, 'shazam_lookup', lambda path, **kw: calls.append(kw) or NONE)
-    cid = clip(identify, 13)
-    identify.recognize(cid)
-    cap = identify.get_capture(cid)
-    pre = {a['preprocess'] for a in cap['attempts'] if a['provider'] == 'shazamio'}
-    assert pre == {'normalized-window', 'filtered-window'}
-    assert len(calls) == 2 and calls == [{}, {}]   # one 16 s start, two passes, shazamio's own retries
-    assert not any(a['provider'] == 'demucs' for a in cap['attempts'])
-
-
 def test_consensus_ranks_by_windows_and_agreeing_position(identify, tmp_path, monkeypatch):
-    club(tmp_path)
     # A 13 s clip: windows at 0, 2 and 3 s. The real song places the clip at 54 s in all three; a lookalike once.
     answers = {0: song('Real', 54.0), 2000: song('Real', 56.1), 3000: song('Lookalike', 10.0, 'Other')}
     seen = []
@@ -105,7 +86,6 @@ def test_consensus_ranks_by_windows_and_agreeing_position(identify, tmp_path, mo
 
 
 def test_retries_failed_decode_429_and_retryms(identify, tmp_path, monkeypatch):
-    club(tmp_path)
     queue = [
         {'ok': False, 'error': 'Traceback ...\nshazamio.exceptions.FailedDecodeJson: Failed to decode json'},
         {'ok': True, 'raw': {'retryms': 7000}},   # a throttle body: no matches list
@@ -130,7 +110,6 @@ def test_retries_failed_decode_429_and_retryms(identify, tmp_path, monkeypatch):
 
 
 def test_music_only_fallback_runs_only_after_nothing_and_needs_two_agreeing_windows(identify, tmp_path, monkeypatch):
-    club(tmp_path)
     import separate
     asked = []
 
@@ -163,7 +142,6 @@ def test_music_only_fallback_runs_only_after_nothing_and_needs_two_agreeing_wind
 
 
 def test_no_demucs_host_records_why_and_keeps_audio(identify, tmp_path, monkeypatch):
-    club(tmp_path)
     monkeypatch.setenv('WIZARD_MUSIC_DEMUCS', 'off')
     monkeypatch.setattr(identify, 'shazam_lookup', lambda path, **kw: NONE)
     cid = clip(identify, 13)
@@ -195,7 +173,6 @@ def test_small_host_skips_install(tmp_path, monkeypatch):
 
 
 def test_short_clip_skips_the_separation(identify, tmp_path, monkeypatch):
-    club(tmp_path)
     import separate
     monkeypatch.setattr(separate, 'separate', lambda *a, **k: pytest.fail('a one-window clip never needs Demucs'))
     monkeypatch.setattr(identify, 'shazam_lookup', lambda path, **kw: NONE)
@@ -219,7 +196,6 @@ def test_windows_agree_through_any_of_shazams_matches(identify):
 
 def test_equal_scores_prefer_the_recording_heard_at_its_own_speed(identify, tmp_path, monkeypatch):
     # Real answers: one window, normalized pass named a DJ mix (timeskew -0.022), filtered pass named the song (0.0008).
-    club(tmp_path)
 
     def lookup(path, **kw):
         name = Path(path).name

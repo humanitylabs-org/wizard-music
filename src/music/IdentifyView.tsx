@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { identifyControl, identifyJson, IDENTIFY_TARGET_SECONDS, IDENTIFY_LIMIT_SECONDS, type Candidate, type Hunt } from './identify'
-import { useSwitchOn } from './MusicApp'
 import './identify.css'
 
 declare global { interface Window { WzSheet: { open(dialog: HTMLDialogElement): void; close(dialog: HTMLDialogElement): void } } }
@@ -9,7 +8,7 @@ const time = (s: string) => new Date(s).toLocaleString([], { month: 'short', day
 const label = (s: string) => ({ pending: 'Saved · identifying…', uploaded: 'Saved · identifying…', hunting: 'Saved · identifying…', has_leads: 'Possible matches', resolved: 'Confirmed', no_match: 'No match · audio kept', error: 'Try again · audio kept' }[s] || s)
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 const WAITING = ['pending', 'uploaded', 'hunting']
-// Identify in loud rooms (wizard-music#130, switch club-identify): one Shazam signature is 10 s, so shorter clips are
+// Identify in loud rooms (wizard-music#130, on for everyone): one Shazam signature is 10 s, so shorter clips are
 // heard once at most; say so in Hunts. The hub ranks matches by how many 10 s windows heard them at the same spot.
 const SHORT_CLIP_SECONDS = 12
 const shortClip = (h?: Hunt | null) => !!h && typeof h.duration_s === 'number' && h.duration_s > 0 && h.duration_s < SHORT_CLIP_SECONDS
@@ -64,7 +63,6 @@ export function CaptureProgress({ elapsed, level = 0, phase = 'recording' }: { e
 function Clip({ src }: { src: string }) { return <audio key={src} controls preload="metadata" src={src} /> }
 export function IdentifyView({ notify }: { notify(message: string): void }) {
   const state = useSyncExternalStore(identifyControl.subscribe, identifyControl.snapshot)
-  const club = useSwitchOn('club-identify')
   const dialog = useRef<HTMLDialogElement>(null)
   const [pending, setPending] = useState(''), [query, setQuery] = useState(''), [results, setResults] = useState<Candidate[]>([]), [manual, setManual] = useState(false), [title, setTitle] = useState(''), [artist, setArtist] = useState('')
   const [options, setOptions] = useState(false)
@@ -145,7 +143,7 @@ export function IdentifyView({ notify }: { notify(message: string): void }) {
       {!active && <section className="identify-history" aria-labelledby="identify-history-title">
         <div className="identify-history-head"><h2 id="identify-history-title">Identifications</h2><button type="button" className="identify-icon" aria-label="Refresh identifications" onClick={() => { void identifyControl.drain() }}><RefreshGlyph /></button></div>
         {queued.map(c => <button type="button" className={'identify-hunt' + (state.freshId === c.id ? ' identify-fresh' : '')} key={c.id} onClick={() => { void identifyControl.detail(c.id) }}><span className="identify-hunt-tile waiting" aria-hidden="true"><ListenGlyph /></span><span className="identify-hunt-copy"><strong>Unknown song</strong><span>{time(c.client_ts)} · Saved on this device · {c.sendRequested === false ? 'Not sent · tap to review' : state.sendErrors[c.id] || 'waiting for connection'}</span></span><span className="identify-hunt-end">{state.freshId === c.id && <small className="identify-new">New</small>}<ChevronRight /></span></button>)}
-        {state.hunts.map(c => <button type="button" className={'identify-hunt' + (state.freshId === c.id ? ' identify-fresh' : '')} key={c.id} onClick={() => { void identifyControl.detail(c.id) }}><span className={'identify-hunt-tile ' + (c.status === 'resolved' ? 'resolved' : c.status === 'has_leads' ? 'leads' : WAITING.includes(c.status) ? 'waiting' : 'quiet')} aria-hidden="true">{c.status === 'resolved' ? <CheckGlyph /> : c.status === 'has_leads' ? <NoteMark /> : <ListenGlyph />}</span><span className="identify-hunt-copy"><strong>{c.best_title || 'Unknown song'}</strong><span>{c.best_artist ? c.best_artist + ' · ' : ''}{time(c.created_at)} · {label(c.status)}{club && shortClip(c) && (c.status === 'no_match' || c.status === 'error') ? ' · ' + SHORT_HINT : ''}</span></span><span className="identify-hunt-end">{state.freshId === c.id && <small className="identify-new">New</small>}<ChevronRight /></span></button>)}
+        {state.hunts.map(c => <button type="button" className={'identify-hunt' + (state.freshId === c.id ? ' identify-fresh' : '')} key={c.id} onClick={() => { void identifyControl.detail(c.id) }}><span className={'identify-hunt-tile ' + (c.status === 'resolved' ? 'resolved' : c.status === 'has_leads' ? 'leads' : WAITING.includes(c.status) ? 'waiting' : 'quiet')} aria-hidden="true">{c.status === 'resolved' ? <CheckGlyph /> : c.status === 'has_leads' ? <NoteMark /> : <ListenGlyph />}</span><span className="identify-hunt-copy"><strong>{c.best_title || 'Unknown song'}</strong><span>{c.best_artist ? c.best_artist + ' · ' : ''}{time(c.created_at)} · {label(c.status)}{shortClip(c) && (c.status === 'no_match' || c.status === 'error') ? ' · ' + SHORT_HINT : ''}</span></span><span className="identify-hunt-end">{state.freshId === c.id && <small className="identify-new">New</small>}<ChevronRight /></span></button>)}
         {!state.hunts.length && !queued.length && <p className="wz-empty">{state.loading ? 'Loading identifications…' : 'Hear something? Tap the button above. Every clip is kept.'}</p>}
         <div className="identify-footer"><button type="button" className="identify-quiet" onClick={() => { void act('retry-all', () => identifyControl.retryUnsolved()) }} disabled={!!pending}>{pending === 'retry-all' ? 'Queued…' : 'Retry all unsolved'}</button><button type="button" className="identify-quiet" onClick={() => { void act('retention', async () => { const result = await identifyJson<{ to_archive: string[]; to_delete_audio: string[] }>('retention/dry-run'); notify(`Retention dry-run only · ${result.to_archive?.length || 0} eligible for archive · no audio deleted`) }) }}>Retention dry-run</button></div>
       </section>}
@@ -160,7 +158,7 @@ export function IdentifyView({ notify }: { notify(message: string): void }) {
           {!busy && !local && detail?.best_artist && <p className="identify-result-artist">{detail.best_artist}</p>}
           <p className="identify-result-status">{busy && <span className="music-wheel" aria-hidden="true" />}{heroStatus}</p>
           {waiting && <p className="identify-result-hint">About 6 seconds in our last check. Noisy clips can take longer.</p>}
-          {club && !local && shortClip(detail) && <p className="identify-result-hint identify-short-hint">This clip is {Math.round(detail?.duration_s || 0)} seconds. {SHORT_HINT}: 12 seconds or more.</p>}
+          {!local && shortClip(detail) && <p className="identify-result-hint identify-short-hint">This clip is {Math.round(detail?.duration_s || 0)} seconds. {SHORT_HINT}: 12 seconds or more.</p>}
         </div>
         {detail?.note && <p className="identify-muted">“{detail.note}”</p>}
         {local?.sendRequested === false && <><button type="button" className="identify-send" disabled={saving} onClick={() => { void identifyControl.submit(local.id) }}>Send for identification</button>
@@ -173,7 +171,7 @@ export function IdentifyView({ notify }: { notify(message: string): void }) {
         <h3>Your clip</h3><Clip src={localUrl || detail?.audio_url || ''} />
         {detail && <>
           {candidates.length > 0 && <><h3>Possible matches</h3>          {candidates.map(c => <article className={'identify-candidate ' + (c.verdict === 'rejected' ? 'identify-rejected' : '')} key={c.id}>
-            <div className="identify-candidate-title">{c.art_url ? <img alt="" src={c.art_url} /> : <span className="identify-candidate-art" aria-hidden="true"><NoteMark /></span>}<div><strong>{c.title}</strong><p>{c.artist} · {c.provider}</p>{club && heardIn(c) && <p className="identify-consensus">{heardIn(c)}</p>}</div></div>
+            <div className="identify-candidate-title">{c.art_url ? <img alt="" src={c.art_url} /> : <span className="identify-candidate-art" aria-hidden="true"><NoteMark /></span>}<div><strong>{c.title}</strong><p>{c.artist} · {c.provider}</p>{heardIn(c) && <p className="identify-consensus">{heardIn(c)}</p>}</div></div>
             <div className="identify-actions">
               <button type="button" className="identify-pill primary" disabled={!!pending || c.verdict === 'confirmed'} onClick={() => { void act('confirm-' + c.id, async () => { await identifyControl.verdict(c, 'confirmed'); notify('Liked · saved in Music') }) }}>{pending === 'confirm-' + c.id ? 'Saving…' : c.verdict === 'confirmed' ? '✓ Confirmed' : 'This is it'}</button>
               <button type="button" className="identify-pill" disabled={!!pending} onClick={() => { void act('play-' + c.id, () => identifyControl.play(c)) }}>{pending === 'play-' + c.id ? 'Finding full song…' : <><PlayMark />Play</>}</button>
@@ -193,7 +191,7 @@ export function IdentifyView({ notify }: { notify(message: string): void }) {
           <div className="identify-details">
             <details><summary>Capture details</summary><p className="identify-muted">SHA-256: <code style={{overflowWrap:'anywhere'}}>{detail.raw_sha256}</code></p></details>
             <details><summary>Original recording</summary><Clip src={detail.original_url || ''} /></details>
-            <details><summary>Attempts ({detail.attempts?.length || 0})</summary>{detail.attempts?.map(a => <p className="identify-muted" key={a.id}>{a.provider} · {a.outcome} · {a.preprocess}{club && a.segment_start_s != null && a.segment_end_s != null ? ` · ${secs(a.segment_start_s)}–${secs(a.segment_end_s)} s` : ''}{club && a.confidence != null && a.provider === 'shazamio' ? ' · score ' + a.confidence : ''}{a.error ? ' · ' + a.error : ''}</p>)}</details>
+            <details><summary>Attempts ({detail.attempts?.length || 0})</summary>{detail.attempts?.map(a => <p className="identify-muted" key={a.id}>{a.provider} · {a.outcome} · {a.preprocess}{a.segment_start_s != null && a.segment_end_s != null ? ` · ${secs(a.segment_start_s)}–${secs(a.segment_end_s)} s` : ''}{a.confidence != null && a.provider === 'shazamio' ? ' · score ' + a.confidence : ''}{a.error ? ' · ' + a.error : ''}</p>)}</details>
           </div>
         </>}
       </>}
