@@ -1734,7 +1734,7 @@ def _tempo_pick(state: dict, n: int, recent: list, taste: Taste, out: list[dict]
             gone.add(tid)
             continue
         t = track(tid)
-        if not t or blocked(t, taste) or off_station(t, allowed, taste):
+        if not t or blocked(t, taste) or off_station(t, allowed, taste) or wrong_length(tid, t, state, pool):
             gone.add(tid)
             continue
         if not _tempo_settled(tid):
@@ -1783,7 +1783,7 @@ def _tempo_replay(state: dict, n: int, recent: list, out: list[dict]):
         if tid in state["played"][-12:] or bpm is None or (last and abs(bpm - last) > TEMPO_STEP_MAX):
             continue
         t = track(tid)
-        if t:
+        if t and not wrong_length(tid, t, state, set(state.get("pool") or [])):
             out.append(t)
             state["played"].append(tid)
             recent.append((tid, song_sig(t)))
@@ -2267,6 +2267,70 @@ def _radio_from(tid: str) -> list[str]:
     return ids
 
 
+# Song length (wizard-music#147): a mix is any track 30 minutes or longer. A station suggests only tracks of its seed's
+# kind: after a normal song never a mix (an hour and a half stuck in one), after a mix only other mixes. The seed itself,
+# and a collection or mix station's own songs (pool), are what the owner asked for and play as asked.
+MIX_MINUTES = 30
+MIX_MS = MIX_MINUTES * 60 * 1000
+MIX_SEARCH = 20  # videos asked for per mix search
+
+
+def is_mix(t: dict | None) -> bool:
+    return bool(t) and int(t.get("durationMs") or 0) >= MIX_MS
+
+
+def station_long(state: dict) -> bool:
+    """Whether a station's seed is a mix (worked out once for stations started before the rule)."""
+    if "long" not in state:
+        state["long"] = is_mix(track(state.get("seed") or ""))
+    return bool(state["long"])
+
+
+def wrong_length(tid: str, t: dict, state: dict, pool: set[str] | frozenset = frozenset()) -> bool:
+    """An auto-suggestion of the other kind than the station's seed (a mix after songs, a song after a mix)."""
+    return tid != state.get("seed") and tid not in pool and is_mix(t) != station_long(state)
+
+
+def _mixes_from(tid: str) -> list[str]:
+    """Candidate mixes for a station whose seed is a mix: long YouTube videos like it (searched by its title and
+    artist), the long tracks in its YouTube radio, long library tracks and saved long mixes."""
+    seed = track(tid) or {}
+    title = re.sub(r"\s+", " ", _VIDEO_NOISE.sub(" ", seed.get("title", ""))).strip()
+    artist = seed.get("artist", "")
+    queries = list(dict.fromkeys(q for q in (title, f"{artist} mix" if artist else "") if q))
+    found: list[list[str]] = [[] for _ in queries]
+
+    def ask(i: int, q: str) -> None:
+        try:
+            items = ytm().search(q[:200], filter="videos", limit=MIX_SEARCH) or []
+        except Exception as exc:
+            print("mix search failed", exc, file=sys.stderr)
+            return
+        for item in list(items)[:MIX_SEARCH]:
+            t = remember_yt(item) if isinstance(item, dict) else None
+            if t and is_mix(t):
+                found[i].append(t["id"])
+
+    if ONLINE:
+        threads = [threading.Thread(target=ask, args=(i, q), daemon=True) for i, q in enumerate(queries)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(30)
+    ids = [g[i] for i in range(max((len(g) for g in found), default=0)) for g in found if i < len(g)]  # in turns
+    ids += [c for c in _radio_from(tid) if is_mix(track(c))]  # offline: the long tracks of the shuffled library
+    mine = [r[0] for r in db("SELECT id FROM tracks WHERE source='library' AND duration_ms>=?", (MIX_MS,))]
+    mine += [r[0] for r in db("SELECT 'yt:' || provider_id FROM saved_playlists WHERE kind='video'")]
+    random.shuffle(mine)
+    ids += mine
+    return [c for c in dict.fromkeys(ids) if c != tid]
+
+
+def _candidates(tid: str, state: dict) -> list[str]:
+    """A station's next candidates around tid: mixes for a mix station, else YouTube Music's radio."""
+    return _mixes_from(tid) if station_long(state) else _radio_from(tid)
+
+
 def create_station(seed: dict) -> dict:
     tid = seed.get("trackId") or ""
     title = ""
@@ -2303,8 +2367,8 @@ def create_station(seed: dict) -> dict:
     if not first:
         raise LookupError("unknown track")
     title = title or seed.get("label") or f"{first['title']} radio"
-    candidates = [c for c in (seed.get("queue") or _radio_from(tid)) if c != tid]
-    state = {"seed": tid, "queue": candidates, "played": [tid], "lastSeed": tid}
+    state = {"seed": tid, "queue": [], "played": [tid], "lastSeed": tid, "long": is_mix(first)}
+    state["queue"] = [c for c in (seed.get("queue") or _candidates(tid, state)) if c != tid]
     if seed.get("pool"):
         state["pool"] = list(seed["pool"])[:300]  # your own tracks this station keeps coming back to
     if seed.get("tempo"):  # a steady-tempo style station (wizard-music#125): see _tempo_pick
@@ -2424,7 +2488,7 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
             if tid in state["played"] and not (tid in pool and tid not in state["played"][-40:] and tid not in [t["id"] for t in out]):
                 continue
             t = track(tid)
-            if t and not blocked(t, taste) and not off_station(t, allowed, taste):
+            if t and not blocked(t, taste) and not off_station(t, allowed, taste) and not wrong_length(tid, t, state, pool):
                 sig = song_sig(t)
                 if any(rid != tid and same_song(sig, rsig) for rid, rsig in recent):
                     continue  # another version of a song you just heard
@@ -2462,7 +2526,7 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
                 reseed = random.choice(seeds) if seeds else state["seed"]
                 again = [p for p in seeds if p not in state["played"][-40:]]
                 random.shuffle(again)
-                fresh = [c for c in _radio_from(reseed) if c not in state["played"]]
+                fresh = [c for c in _candidates(reseed, state) if c not in state["played"]]
                 mixed = []
                 while again or fresh:
                     mixed += again[:1] + fresh[:3]
@@ -2480,7 +2544,7 @@ def _take(sid: str, state: dict, n: int, persist: bool = True, grow: bool = True
                 pool_ = kept_ids(state)[-10:] + [state["seed"]]
             reseed = random.choice(pool_) if pool_ else state["seed"]
             state["lastSeed"] = reseed
-            state["queue"] = [c for c in _radio_from(reseed) if c not in state["played"]] + state.pop("waiting", [])
+            state["queue"] = [c for c in _candidates(reseed, state) if c not in state["played"]] + state.pop("waiting", [])
             if not state["queue"]:
                 break
     if steady and not out and grow:
@@ -2923,7 +2987,7 @@ def curate(sid: str, first: bool) -> None:
             radio_f = pool.submit(_radio_from, base)
             related_f = pool.submit(lambda: related_artists(seed["artist"])[:12] if ONLINE else [])
             radio_ids, related = radio_f.result(), related_f.result()
-        radio = [t for t in (track(c) for c in radio_ids[:40]) if t and t["id"] not in state["played"]]
+        radio = [t for t in (track(c) for c in radio_ids[:40]) if t and t["id"] not in state["played"] and not is_mix(t)]
         try:
             answer = ask_model(CURATE_SYSTEM, curate_prompt(seed, radio, state, CURATE_FIRST if first else CURATE_MORE, related))
             profile, slots = answer_slots(answer, radio)
@@ -2958,6 +3022,8 @@ def curate(sid: str, first: bool) -> None:
 
 def curate_due(state: dict) -> bool:
     """A curated station may ask the AI for more: it is curated, has a router, and the last answer brought news."""
+    if station_long(state):
+        return False  # a mix station plays mixes found by length; the AI picks songs (wizard-music#147)
     return bool(state.get("curated")) and time.time() - float(state.get("dryAt") or 0) > 300 and bool(router_target())
 
 
@@ -2994,11 +3060,12 @@ def curated_station(first: dict, note: str = "") -> dict:
     state = {"seed": tid, "queue": [], "played": [tid], "lastSeed": tid, "curated": True, "at0": time.time(),
              "note": str(note or "")[:500], "profile": "", "picks": "pending"}
     state["families"] = sorted(odd_families(first))
+    state["long"] = is_mix(first)
     sid = uuid.uuid4().hex[:16]
     queue_styles_for(tid)
-    if not router_target():
-        # No AI connection: today's radio, with the station rules, and the header says so.
-        state.update(picks="radio", queue=[c for c in _radio_from(tid) if c != tid])
+    if not router_target() or state["long"]:
+        # No AI connection: today's radio, with the station rules, and the header says so. A mix: other mixes.
+        state.update(picks="radio", queue=[c for c in _candidates(tid, state) if c != tid])
         db("INSERT INTO stations(id,title,seed,state,at) VALUES(?,?,?,?,?)", (sid, title, tid, json.dumps(state), time.time()))
         with _station_lock:
             tracks = [first] + _take(sid, state, 14)
