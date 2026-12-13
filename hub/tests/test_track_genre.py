@@ -176,8 +176,8 @@ def test_ai_timeout_is_capped(hub, router, monkeypatch):
     tid = add(hub, 'aaaaaaaaaaa', 'XXXDrug (Dark Vaporwave/Synthwave)', 'Zane Alexander')
     router.delay, router.reply = 8.0, SYNTH
     began = time.monotonic()
-    got = hub.track_genre(hub.track(tid))  # never waits for an AI that does not answer (at least 5 s, then tags)
-    assert got['state'] == 'tags' and got['hint'] == 'ai_failed' and time.monotonic() - began < 7
+    got = hub.track_genre(hub.track(tid))  # never waits for an AI that does not answer (at least 8 s, then tags)
+    assert got['state'] == 'tags' and got['hint'] == 'ai_failed' and time.monotonic() - began < 10
 
 
 def test_ask_model_gives_up_at_its_timeout(hub, router):
@@ -197,3 +197,45 @@ def test_identify_match_by_title_and_artist_and_by_query(hub, router):
         hub.genre_for({'id': ['yt:zzzzzzzzzzz']})
     with pytest.raises(ValueError):
         hub.genre_for({})
+
+
+def test_an_answer_made_before_the_artists_tags_came_in_is_asked_again_once_they_do(hub, router, monkeypatch):
+    monkeypatch.setattr(hub, 'ONLINE', True)
+    monkeypatch.setattr(hub, 'GENRE_LOOKUP', 0.2)
+    gate = threading.Event()
+    monkeypatch.setattr(hub, 'tag_artist', lambda name, title='': gate.wait(5))
+    monkeypatch.setattr(hub, 'itunes_genre', lambda title, artist: '')
+    tid = add(hub, 'ddddddddddd', 'Rain', 'Kerri Chandler')
+    router.reply = {'genre': 'Deep house', 'neighbours': [], 'why': 'w', 'meaning': 'm'}
+    began = time.monotonic()
+    got = hub.track_genre(hub.track(tid))
+    assert got['state'] == 'ai' and got['basis'] == 'ai_guess' and time.monotonic() - began < 3
+    assert hub.track_genre(hub.track(tid))['cached'] is True  # still no tags (MusicBrainz busy): the kept answer
+    gate.set()
+    artist_tags(hub, 'Kerri Chandler', {'deep house': 1.0})
+    again = hub.track_genre(hub.track(tid))
+    assert again['cached'] is False and again['basis'] == 'tags' and len(router.seen) == 2
+    assert hub.track_genre(hub.track(tid))['cached'] is True and len(router.seen) == 2
+    assert 'waiting' not in again
+
+
+def test_a_busy_musicbrainz_is_not_remembered_as_no_tags(hub, monkeypatch):
+    import urllib.error
+    monkeypatch.setattr(hub, 'ONLINE', True)
+    monkeypatch.setattr(hub, 'MB_MIN_GAP', 0)
+    monkeypatch.setattr(hub.time, 'sleep', lambda s: None)
+
+    def busy(req, timeout=10):
+        raise urllib.error.HTTPError(req.full_url, 503, 'busy', {}, None)
+    monkeypatch.setattr(hub, 'online_urlopen', busy)
+    with pytest.raises(urllib.error.URLError):
+        hub.tag_artist('Kerri Chandler', 'Rain')
+    assert hub.artist_styles(hub._key('Kerri Chandler')) is None  # asked again next time
+
+
+def test_one_lookup_per_artist_while_it_runs(hub, monkeypatch):
+    calls, gate = [], threading.Event()
+    jobs = [hub._genre_lookup('artist:x', lambda: (calls.append(1), gate.wait(2))) for _ in range(3)]
+    assert jobs[0] is jobs[1] is jobs[2]
+    gate.set(); jobs[0].join(2)
+    assert calls == [1] and 'artist:x' not in hub._genre_lookups
