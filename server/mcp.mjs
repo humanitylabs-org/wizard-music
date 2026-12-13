@@ -46,7 +46,7 @@ export function curateRequest(a){
  if(!a.track_id===!a.query) return null   // exactly one of track_id or query
  return {curate:true,...(a.track_id?{trackId:a.track_id}:{query:a.query.trim()}),...(a.note?{note:a.note}:{})}
 }
-// Your genres (wizard-music#154), behind the liked-genres switch: read-only, the same data as Liked > Your genres.
+// Your genres (wizard-music#154), on for everyone: read-only, the same data as Liked > Your genres.
 const genreTools=[
  {name:'liked_genres',description:'Read Your genres: every genre among the owner\'s liked songs with its count (biggest first, sub-styles inside, Untagged last). Read-only; these are not playlists and are not in playlist_list.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'liked_by_genre',description:'Read the owner\'s liked songs in one genre from liked_genres (e.g. "deep house"; optional sub, e.g. "darksynth" inside synthwave). Read-only. Returns the songs, newest like first, and an open link that shows them in Music with Play all; give the owner that link to play them (e.g. "play my liked deep house").',inputSchema:{type:'object',properties:{genre:{type:'string',minLength:1,maxLength:80},sub:{type:'string',maxLength:80}},required:['genre'],additionalProperties:false}},
@@ -70,7 +70,7 @@ export function genreRequest(a){
  if(!a.track_id===!a.query) return null   // exactly one of track_id or query
  return new URLSearchParams(a.track_id?{id:a.track_id}:{q:a.query.trim()}).toString()
 }
-export async function handleMcp(req,res,send,port,{likedGenres=false}={}) {
+export async function handleMcp(req,res,send,port) {
  if(req.method !== 'POST') { send(res,405,{error:'method'}); return }
  if(!String(req.headers['content-type']).startsWith('application/json')) {send(res,415,{error:'json_required'});return}
  let size=0, chunks=[]
@@ -81,10 +81,10 @@ export async function handleMcp(req,res,send,port,{likedGenres=false}={}) {
  const answer=result=>send(res,200,{jsonrpc:'2.0',id:m.id,result})
  if(m.method==='initialize'){answer({protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'wizard-music',version:'0.1.0'}});return}
  if(m.method==='ping'){answer({});return}
- if(m.method==='tools/list'){answer({tools:[...tools,...songTools,curateTool,genreTool,...(likedGenres?genreTools:[])]});return}
+ if(m.method==='tools/list'){answer({tools:[...tools,...songTools,curateTool,genreTool,...genreTools]});return}
  if(m.method!=='tools/call'){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Method not found'}});return}
  const name=m.params?.name, a=m.params?.arguments||{}
- if(likedGenres&&genreTools.some(t=>t.name===name)){
+ if(genreTools.some(t=>t.name===name)){
   const path=likedGenreRequest(name,a)
   if(!path){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32602,message:'Invalid genre arguments'}});return}
   try{

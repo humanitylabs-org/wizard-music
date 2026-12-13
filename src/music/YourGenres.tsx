@@ -1,4 +1,4 @@
-// Your genres (wizard-music#154, switch liked-genres): liked songs grouped by their genres, like playlists that build
+// Your genres (wizard-music#154): liked songs grouped by their genres, like playlists that build
 // themselves. The hub tags each liked song (hub.py liked_genres); this page shows the chip row in Liked and one
 // genre's songs with Play all and Shuffle. They are never playlists and never mix into Your playlists.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -76,7 +76,7 @@ const chipText = (chip: GenreChip) => <><span>{chip.label}</span><small>{chip.co
 /** "Your genres": one chip per genre among the liked songs, biggest first, Untagged last. */
 export function GenreChips({ onOpen }: { onOpen(open: GenreOpen): void }) {
   const { value } = usePolled(genreApi.genres)
-  if (!value || !value.genres.length) return null
+  if (!value?.genres?.length) return null
   return <div className="music-genres" role="group" aria-label="Your genres">
     <h4>Your genres</h4>
     <div className="music-genre-chips">
