@@ -251,3 +251,16 @@ a.music-source:hover { background: color-mix(in srgb, var(--text) 5%, transparen
 .music-level-head output { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .music-level input[type=range] { width: 100%; min-height: 44px; accent-color: var(--wiz); }
 .music-level small { color: var(--text-2); font-size: var(--wz-text-sm, .8125rem); line-height: 1.4; }
+
+/* What style is this? (wizard-music#152): the pill under the player controls and its answer card. */
+.music-now-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.music-style-sheet h2 { margin: 0; }
+.music-style-sheet .music-style-song { margin: 2px 0 10px; }
+.music-style-card { display: grid; gap: 12px; }
+.music-style-card section { display: grid; gap: 3px; }
+.music-style-card h3 { margin: 0; font-size: .75rem; letter-spacing: .04em; text-transform: uppercase; color: var(--wz-text-muted, var(--text-dim)); }
+.music-style-card p { margin: 0; }
+.music-style-sheet .music-style-genre { color: var(--wz-text, var(--text)); font-size: 1.25rem; font-weight: 700; }
+.music-style-sheet .music-style-hint a { color: var(--wiz); }
+.music-style-empty { display: grid; gap: 10px; justify-items: start; }
+.music-style-card .music-section-actions { display: flex; flex-wrap: wrap; gap: 8px; }

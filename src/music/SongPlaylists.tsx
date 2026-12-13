@@ -8,7 +8,7 @@ import './playlists.css'
 const useSongPlaylists = () => useSyncExternalStore(songPlaylistControl.subscribe, songPlaylistControl.snapshot, songPlaylistControl.snapshot)
 
 /** A bottom sheet (shared WzSheet + Back), open while mounted. */
-function Sheet({ label, onClose, children }: { label: string; onClose(): void; children: ReactNode }) {
+export function Sheet({ label, onClose, children, className = '' }: { label: string; onClose(): void; children: ReactNode; className?: string }) {
   const dialog = useRef<HTMLDialogElement>(null), close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -23,7 +23,7 @@ function Sheet({ label, onClose, children }: { label: string; onClose(): void; c
       sheet.__wzBack?.release(); sheet.__wzBack = null
     }
   }, [])
-  return createPortal(<dialog ref={dialog} className="wz-sheet music-playlist-sheet" aria-label={label}>{children}</dialog>, document.body)
+  return createPortal(<dialog ref={dialog} className={`wz-sheet music-playlist-sheet${className ? ' ' + className : ''}`} aria-label={label}>{children}</dialog>, document.body)
 }
 
 function NameForm({ initial = '', action, busy, onSubmit }: { initial?: string; action: string; busy: boolean; onSubmit(name: string): void }) {

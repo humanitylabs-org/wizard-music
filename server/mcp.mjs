@@ -46,6 +46,16 @@ export function curateRequest(a){
  if(!a.track_id===!a.query) return null   // exactly one of track_id or query
  return {curate:true,...(a.track_id?{trackId:a.track_id}:{query:a.query.trim()}),...(a.note?{note:a.note}:{})}
 }
+// What style is this? (wizard-music#152, on for everyone): one song's genre in plain words, read-only.
+const genreTool={name:'track_genre',description:'Read-only: what style of music one song is ("is this deep house?"). Give track_id (from music_search or music_home) or query ("Zane Alexander XXXDrug"). Returns {genre, neighbours[], why, meaning, basis: tags|ai_guess, sources[], cached} from the song\'s title, artist tags and catalog genre, written by the owner\'s AI through the Connection Router (answers are kept per song). state tags means no AI answered (genre from tags alone), state none means Music has no style info for it yet.',inputSchema:{type:'object',properties:{track_id:SONG_ID,query:{type:'string',minLength:1,maxLength:200}},additionalProperties:false}}
+/** The hub query for track_genre, or null when the arguments are invalid. */
+export function genreRequest(a){
+ if(!a||typeof a!=='object'||Array.isArray(a)||Object.keys(a).some(k=>!['track_id','query'].includes(k))) return null
+ if(a.track_id!==undefined&&(typeof a.track_id!=='string'||!SONG_ID_RE.test(a.track_id))) return null
+ if(a.query!==undefined&&(typeof a.query!=='string'||!a.query.trim()||a.query.length>200)) return null
+ if(!a.track_id===!a.query) return null   // exactly one of track_id or query
+ return new URLSearchParams(a.track_id?{id:a.track_id}:{q:a.query.trim()}).toString()
+}
 export async function handleMcp(req,res,send,port) {
  if(req.method !== 'POST') { send(res,405,{error:'method'}); return }
  if(!String(req.headers['content-type']).startsWith('application/json')) {send(res,415,{error:'json_required'});return}
@@ -57,7 +67,7 @@ export async function handleMcp(req,res,send,port) {
  const answer=result=>send(res,200,{jsonrpc:'2.0',id:m.id,result})
  if(m.method==='initialize'){answer({protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'wizard-music',version:'0.1.0'}});return}
  if(m.method==='ping'){answer({});return}
- if(m.method==='tools/list'){answer({tools:[...tools,...songTools,curateTool]});return}
+ if(m.method==='tools/list'){answer({tools:[...tools,...songTools,curateTool,genreTool]});return}
  if(m.method!=='tools/call'){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Method not found'}});return}
  const name=m.params?.name, a=m.params?.arguments||{}
  if(name==='station_curate'){
@@ -72,6 +82,17 @@ export async function handleMcp(req,res,send,port) {
    const back=await fetch(`${base}/${started.station.id}?wait=1`,{signal:AbortSignal.timeout(150000)}), view=await back.json()
    const row=t=>({id:t.id,title:t.title,artist:t.artist})
    answer({content:[{type:'text',text:JSON.stringify({station:{id:view.station.id,title:view.station.title,profile:view.station.profile||'',picks:view.station.picks},seed:view.seed&&row(view.seed),tracks:(view.tracks||[]).slice(0,10).map(row),open:`/wizard-music/?station=${view.station.id}`})}],isError:!back.ok})
+  }catch{answer({content:[{type:'text',text:'Music backend unavailable'}],isError:true})}
+  return
+ }
+ if(name==='track_genre'){
+  const query=genreRequest(a)
+  if(!query){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32602,message:'Give track_id or query (one of them)'}});return}
+  try{
+   const r=await fetch(`http://127.0.0.1:${port}/wizard-music/api/genre?${query}`,{signal:AbortSignal.timeout(60000)}), got=await r.json().catch(()=>({}))
+   if(!r.ok){answer({content:[{type:'text',text:JSON.stringify(got)}],isError:true});return}
+   const {genre,neighbours,why,meaning,basis,sources,cached,state,track}=got
+   answer({content:[{type:'text',text:JSON.stringify({genre,neighbours,why,meaning,basis,sources,cached,state,track})}]})
   }catch{answer({content:[{type:'text',text:'Music backend unavailable'}],isError:true})}
   return
  }
