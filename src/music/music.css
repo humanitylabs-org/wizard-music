@@ -264,3 +264,11 @@ a.music-source:hover { background: color-mix(in srgb, var(--text) 5%, transparen
 .music-style-sheet .music-style-hint a { color: var(--wiz); }
 .music-style-empty { display: grid; gap: 10px; justify-items: start; }
 .music-style-card .music-section-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Deeper dive (wizard-music#153): under the fast answer, never over it. */
+.music-style-deep { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--text) 12%, transparent); justify-items: start; }
+.music-style-deep .music-style-deep-card { width: 100%; }
+.music-style-deep-note { font-weight: 600; }
+.music-style-points, .music-style-links { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+.music-style-links a { color: var(--wiz); overflow-wrap: anywhere; }
+.music-style-links span { color: var(--wz-text-muted, var(--text-dim)); font-size: .8125rem; }

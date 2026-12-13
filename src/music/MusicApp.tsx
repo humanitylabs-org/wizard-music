@@ -7,7 +7,7 @@ import { SwipeDeck, type SwipeDirection } from './swipe'
 import { Playlists } from './Playlists'
 import { AddGlyph, SongPlaylists } from './SongPlaylists'
 import { songPlaylistControl } from './songPlaylists'
-import { StyleButton, type StyleAnswer } from './StyleCard'
+import { StyleButton, type DeepAnswer, type StyleAnswer } from './StyleCard'
 import { cacheSwitches, cachedSwitches, fetchSwitches, LEVEL_MIN, readLevel, writeLevel, type SwitchStates } from './level'
 import { genreBack, leaveEntry, likedBack, searchBack } from './back'
 import { GenreChips, GenreView, LIKES_CHANGED, MoreGlyph, type GenreOpen } from './YourGenres'
@@ -34,6 +34,8 @@ export const musicApi = {
   station: (seed: { trackId?: string; query?: string; label?: string; curate?: boolean; note?: string }) => musicJson<{ station: MusicStation; tracks: MusicTrack[] }>(BASE + 'api/station', { method: 'POST', body: JSON.stringify(seed) }),
   /** What style is this? (wizard-music#152): a song's genre card; refresh asks again without the kept answer. */
   genre: (song: { id?: string; title: string; artist: string }, refresh = false) => musicJson<StyleAnswer>(`${BASE}api/genre?${new URLSearchParams({ ...(song.id ? { id: song.id } : { title: song.title, artist: song.artist }), ...(refresh ? { refresh: '1' } : {}) })}`),
+  /** Deeper dive (wizard-music#153): what listeners call the song, from a web search; peek never searches. */
+  genreDeep: (song: { id?: string; title: string; artist: string }, mode: 'peek' | 'run' | 'refresh') => musicJson<DeepAnswer>(`${BASE}api/genre/deep?${new URLSearchParams({ ...(song.id ? { id: song.id } : { title: song.title, artist: song.artist }), ...(mode === 'peek' ? { peek: '1' } : mode === 'refresh' ? { refresh: '1' } : {}) })}`),
   /** A More like this station's header and seed (wizard-music#90); wait=true waits for the AI's picks. */
   stationView: (id: string, wait = false) => musicJson<{ station: MusicStation; seed: MusicTrack | null; tracks: MusicTrack[] }>(`${BASE}api/station/${id}?wait=${wait ? 1 : 0}&peek=0`),
   feedback: (id: string, action: FeedbackAction, upcoming: string[] = []) => musicJson<FeedbackResult>(BASE + 'api/feedback', { method: 'POST', body: JSON.stringify({ id, action, upcoming }) }),
