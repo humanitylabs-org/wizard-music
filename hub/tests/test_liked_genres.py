@@ -215,7 +215,7 @@ def test_backfill_keeps_musicbrainz_at_one_request_per_second(hub, monkeypatch):
     while hub._style_q:  # the one lookup worker, run inline
         hub.tag_artist(*hub._style_q.popleft())
     calls = [i for i, e in enumerate(events) if e[0] == 'call']
-    assert len(calls) >= 3 and all('musicbrainz.org' in events[i][1] for i in calls)
+    assert len(calls) >= 3 and all(events[i][1].startswith('https://musicbrainz.org/ws/2/') for i in calls)
     for a, b in zip(calls, calls[1:]):  # every MusicBrainz request waits at least a second before the next
         assert sum(s for kind, s in events[a + 1:b] if kind == 'sleep') >= 1.0
     assert hub.MB_MIN_GAP >= 1.0
