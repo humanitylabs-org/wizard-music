@@ -10,6 +10,8 @@
 .music-playlist-pending { color: var(--wz-text-secondary, var(--text-2)); font-size: 0.875rem; }
 .music-playlist-error { display: flex; align-items: center; gap: 12px; color: var(--wz-text, var(--text)); }
 .music-playlist-error p { flex: 1; margin: 0; }
+/* The kit's sheet pads with --wz-space-4, which only a Wizard host defines: keep the text off the edges anywhere. */
+.wz-sheet.music-playlist-sheet { padding-left: var(--wz-space-4, 16px); padding-right: var(--wz-space-4, 16px); padding-bottom: calc(var(--wz-space-4, 16px) + env(safe-area-inset-bottom, 0px)); }
 .music-playlist-sheet { background: linear-gradient(var(--wz-overlay, var(--bg-raised)), var(--wz-overlay, var(--bg-raised))), var(--wz-base, var(--bg)); color: var(--wz-text, var(--text)); }
 .music-playlist-sheet p { color: var(--wz-text-secondary, var(--text-2)); }
 .music-playlist-sheet form, .music-playlist-sheet label { display: grid; gap: 8px; }
