@@ -938,7 +938,9 @@ STYLE_FAMILIES = {
 STYLE_SAID = {"synth wave": "synthwave", "retro wave": "synthwave", "outrun": "synthwave", "retrowave": "synthwave",
               "vapor wave": "vaporwave", "chill wave": "chillwave", "lo fi": "lofi", "lo-fi": "lofi", "dnb": "drum and bass",
               "d and b": "drum and bass", "drum n bass": "drum and bass", "trip-hop": "trip hop", "triphop": "trip hop",
-              "minimal deep house": "deep house", "nu disco": "disco", "chill out": "downtempo", "chillout": "downtempo"}
+              "minimal deep house": "deep house", "nu disco": "disco", "chill out": "downtempo", "chillout": "downtempo",
+              "drum & bass": "drum and bass", "hiphop": "hip hop", "hip-hop": "hip hop",
+              "rnb": "r&b", "r and b": "r&b", "rhythm and blues": "r&b"}
 _STYLE_FILLER = re.compile(r"\b(?:i(?:'ve| have)?\s+(?:liked|like|love|loved|saved|curated)|that|which|you know|of|mine|my|own|"
                            r"some|favou?rites?|faves?|collection|playlist|station|mix|radio|music|songs?|tracks?|stuff|tunes|"
                            r"genre|kind|type|the|me|from|out of|all)\b", re.I)
@@ -1408,50 +1410,53 @@ def _style_loop():
 # mapped onto one short list of top-level genres; sub-styles (darksynth, outrun) sit inside their top genre. The
 # owner's own fixes (genre_fixes) always win and outlive every re-tag. Computed from the tags on each read, so a
 # like, an unlike or a finished lookup shows up at once; they are never playlists and never mix into Your playlists.
-GENRE_TOPS = {  # top genre -> the tags that count as it (first = the top itself); order = tie-break
-    "synthwave": ["synthwave", "retrowave", "outrun", "darksynth", "chillsynth", "dreamwave", "vaporwave", "chillwave",
-                  "mallsoft", "future funk", "simpsonwave", "synth", "cyberpunk"],
-    "deep house": ["deep house", "melodic house", "organic house", "lo fi house", "minimal house"],
-    "house": ["house", "tech house", "progressive house", "afro house", "electro house", "garage house", "french house",
-              "uk garage", "chicago house", "funky house", "acid house", "tropical house"],
-    "techno": ["techno", "minimal techno", "melodic techno", "dub techno", "minimal", "microhouse", "acid techno",
-               "hard techno", "detroit techno"],
-    "trance": ["trance", "progressive trance", "uplifting trance", "psytrance", "psychedelic trance", "vocal trance"],
-    "drum and bass": ["drum and bass", "liquid funk", "jungle", "dnb", "breakbeat", "breaks", "neurofunk"],
-    "disco": ["disco", "nu disco", "italo disco", "boogie"],
-    "downtempo": ["downtempo", "chillout", "trip hop", "nu jazz", "lofi", "lo fi", "lo fi hip hop", "chillhop", "chill"],
-    "ambient": ["ambient", "drone", "new age", "dark ambient", "ambient electronic"],
-    "electronic": ["electronic", "electronica", "dance", "edm", "idm", "dubstep", "electro", "bass music", "future bass",
-                   "big room", "glitch"],
-    "pop": ["pop", "synthpop", "synth pop", "dance pop", "indie pop", "k pop", "kpop", "electropop", "dream pop", "art pop",
-            "j pop", "teen pop", "pop rock"],
-    "rock": ["rock", "indie rock", "alternative rock", "classic rock", "punk", "punk rock", "post punk", "indie",
-             "alternative", "shoegaze", "new wave", "psychedelic rock", "grunge", "hard rock", "garage rock", "post rock"],
-    "metal": ["metal", "heavy metal", "death metal", "black metal", "metalcore", "thrash metal", "doom metal"],
-    "hip hop": ["hip hop", "rap", "trap", "drill", "boom bap", "hiphop", "conscious hip hop"],
-    "r&b and soul": ["r&b", "rnb", "soul", "neo soul", "funk", "contemporary r&b", "motown"],
-    "jazz": ["jazz", "smooth jazz", "jazz fusion", "bebop", "cool jazz", "hard bop", "vocal jazz", "modal jazz"],
-    "classical": ["classical", "soundtrack", "score", "orchestral", "modern classical", "neoclassical", "piano", "opera"],
+# Families come from STYLE_FAMILIES, the same map voice collections and Home chips use: each of its styles is a
+# top-level genre, and every other tag it lists (at GENRE_MEMBER_AT or more) sits under the style that lists it most
+# strongly, the first one listed on a tie (darksynth and outrun under Synthwave). STYLE_FAMILIES only knows electronic
+# styles, so GENRE_BROAD adds the wide genres it has no entry for, with no tag that STYLE_FAMILIES already places.
+GENRE_BROAD = {  # wide genre -> its sub-styles; order = tie-break after STYLE_FAMILIES
+    "electronic": ["electronica", "dance", "edm", "idm", "dubstep", "electro", "bass music", "future bass", "big room",
+                   "glitch", "breakbeat", "breaks", "uk garage"],
+    "pop": ["synthpop", "synth pop", "dance pop", "indie pop", "k pop", "kpop", "electropop", "dream pop", "art pop", "j pop",
+            "teen pop", "pop rock"],
+    "rock": ["indie rock", "alternative rock", "classic rock", "punk", "punk rock", "post punk", "indie", "alternative",
+             "shoegaze", "new wave", "psychedelic rock", "grunge", "hard rock", "garage rock", "post rock"],
+    "metal": ["heavy metal", "death metal", "black metal", "metalcore", "thrash metal", "doom metal"],
+    "hip hop": ["rap", "trap", "drill", "boom bap", "conscious hip hop"],
+    "r&b and soul": ["r&b", "soul", "neo soul", "funk", "contemporary r&b", "motown"],
+    "jazz": ["smooth jazz", "jazz fusion", "bebop", "cool jazz", "hard bop", "vocal jazz", "modal jazz"],
+    "classical": ["soundtrack", "score", "orchestral", "modern classical", "neoclassical", "piano", "opera"],
     "folk and country": ["folk", "country", "americana", "singer songwriter", "bluegrass", "indie folk"],
-    "latin": ["latin", "reggaeton", "salsa", "bossa nova", "latin pop", "cumbia", "bachata"],
-    "reggae": ["reggae", "dub", "dancehall", "ska", "roots reggae"],
-    "blues": ["blues", "delta blues", "blues rock"],
-    "world": ["world", "afrobeats", "afrobeat", "afropop", "world music"],
+    "latin": ["reggaeton", "salsa", "bossa nova", "latin pop", "cumbia", "bachata"],
+    "reggae": ["dub", "dancehall", "ska", "roots reggae"],
+    "blues": ["delta blues", "blues rock"],
+    "world": ["afrobeats", "afrobeat", "afropop", "world music"],
 }
-GENRE_PARENT = {tag: top for top, tags in GENRE_TOPS.items() for tag in tags}
-GENRE_SUFFIX = [("house", "house"), ("techno", "techno"), ("trance", "trance"), ("metal", "metal"), ("rock", "rock"),
-                ("punk", "rock"), ("pop", "pop"), ("jazz", "jazz"), ("hip hop", "hip hop"), ("rap", "hip hop"),
-                ("folk", "folk and country"), ("country", "folk and country"), ("soul", "r&b and soul"),
-                ("blues", "blues"), ("ambient", "ambient"), ("disco", "disco"), ("synthwave", "synthwave"),
-                ("electronic", "electronic"), ("classical", "classical"), ("reggae", "reggae")]
-# A wider top genre steps aside when a narrower one already describes the song.
-GENRE_UMBRELLA = {"house": {"deep house"},
-                  "electronic": {"synthwave", "deep house", "house", "techno", "trance", "drum and bass", "disco",
-                                 "downtempo", "ambient"}}
+GENRE_MEMBER_AT = 0.6  # a tag STYLE_FAMILIES lists more weakly than this in every family is no sub-style of any
+
+
+def _genre_tree() -> tuple[dict[str, str], dict[str, set[str]]]:
+    """(tag -> top genre, top genre -> the narrower tops that make it step aside), both from STYLE_FAMILIES."""
+    parent = {tag: top for top, subs in GENRE_BROAD.items() for tag in (top, *subs)}
+    strongest: dict[str, tuple[float, str]] = {}
+    for style, family in STYLE_FAMILIES.items():
+        for tag, weight in family.items():
+            if tag not in STYLE_FAMILIES and weight >= GENRE_MEMBER_AT and weight > strongest.get(tag, (0.0, ""))[0]:
+                strongest[tag] = (weight, style)
+    parent.update({tag: style for tag, (_, style) in strongest.items()})
+    parent.update({style: style for style in STYLE_FAMILIES})
+    # A wider style steps aside for a narrower one it holds almost fully when that one does not hold it back
+    # (house for deep house, techno for melodic techno), and "electronic" for any style STYLE_FAMILIES names.
+    umbrella = {style: {other for other, w in family.items() if other != style and other in STYLE_FAMILIES and w >= 0.9
+                        and STYLE_FAMILIES[other].get(style, 0.0) < 0.9}
+                for style, family in STYLE_FAMILIES.items()}
+    umbrella["electronic"] = set(STYLE_FAMILIES)
+    return parent, umbrella
+
+
+GENRE_PARENT, GENRE_UMBRELLA = _genre_tree()
+GENRE_ORDER = [*STYLE_FAMILIES, *GENRE_BROAD]
 GENRE_LABELS = {"r&b and soul": "R&B and soul", "untagged": "Untagged", "other": "Other genres"}
-GENRE_SAID = {"synth wave": "synthwave", "retro wave": "retrowave", "vapor wave": "vaporwave", "chill wave": "chillwave",
-              "drum n bass": "drum and bass", "d and b": "drum and bass", "dnb": "drum and bass", "triphop": "trip hop",
-              "hiphop": "hip hop", "rnb": "r&b", "r and b": "r&b", "rhythm and blues": "r&b", "lofi": "lo fi"}
 GENRE_TAG_AT = 0.5   # how strongly a tag must describe a song to give it a genre
 GENRE_MAX = 3        # genres per song
 GENRE_CHIPS = 12     # top-level chips at most; the smallest fold into "Other genres"
@@ -1460,19 +1465,29 @@ _liked_genres_lock = threading.Lock()
 
 
 def genre_name(tag: str) -> str:
-    """'Hip-Hop' -> 'hip hop', 'Retro Wave' -> 'synthwave', 'R&B' -> 'r&b'."""
-    name = re.sub(r"\s+", " ", re.sub(r"[-_/]+", " ", (tag or "").strip().lower())).strip(" .,")
-    return GENRE_SAID.get(name, name)
+    """'Hip-Hop' -> 'hip hop', 'Retro Wave' -> 'synthwave', 'Hip-Hop/Rap' -> 'hip hop rap'. A tag the families know
+    keeps its own name (outrun stays outrun, a sub-style of Synthwave); other spoken forms go through STYLE_SAID."""
+    name = re.sub(r"\s+", " ", re.sub(r"[_/]+", " ", (tag or "").strip().lower())).strip(" .,")
+    if name in GENRE_PARENT:
+        return name
+    name = STYLE_SAID.get(name, name)
+    if name not in GENRE_PARENT and "-" in name:
+        name = re.sub(r"\s*-+\s*", " ", name).strip()
+        name = STYLE_SAID.get(name, name)
+    return name
 
 
 def genre_top(tag: str) -> str:
-    """The top-level genre a tag belongs to ('' when it names no genre, e.g. 'british' or '80s')."""
+    """The top-level genre a tag belongs to ('' when it names no genre, e.g. 'british' or '80s'). A tag the families
+    don't list by name goes by its last words: 'acid house' -> house, 'symphonic metal' -> metal."""
     name = genre_name(tag)
     if name in GENRE_PARENT:
         return GENRE_PARENT[name]
-    for end, top in GENRE_SUFFIX:
-        if name == end or name.endswith(" " + end):
-            return top
+    words = name.split()
+    for i in range(1, len(words)):
+        tail = " ".join(words[i:])
+        if tail in GENRE_PARENT:
+            return GENRE_PARENT[tail]
     return ""
 
 
@@ -1513,7 +1528,7 @@ def auto_genres(t: dict, skip: set[str] = frozenset()) -> list[tuple[str, str]]:
         if name != top and (w > sub_w or (w == sub_w and name < sub)):
             sub, sub_w = name, w
         best[top] = (max(score, w), sub, sub_w)
-    order = list(GENRE_TOPS)
+    order = GENRE_ORDER
     ranked = sorted((g for g in best if g not in skip), key=lambda g: (-best[g][0], order.index(g) if g in order else 99))
     ranked = [g for g in ranked if not (GENRE_UMBRELLA.get(g, set()) & set(ranked))]
     return [(g, best[g][1]) for g in ranked[:GENRE_MAX]]
@@ -1547,7 +1562,7 @@ def set_genre_fix(tid: str, genre: str, how: str) -> dict:
     if not name or name in ("untagged", "other"):
         raise ValueError("genre required")
     top = genre_top(name) or name
-    sub = name if name != top and GENRE_PARENT.get(name) == top else ""
+    sub = name if name != top else ""
     if how == "clear":
         db("DELETE FROM genre_fixes WHERE id=? AND genre=?", (tid, top))
     else:
@@ -1569,7 +1584,7 @@ def _liked_genre_map() -> tuple[list[dict], dict[str, list[tuple[str, str]]], li
         for genres in tagged.values():
             for g, _ in genres:
                 counts[g] = counts.get(g, 0) + 1
-        order = list(GENRE_TOPS)
+        order = GENRE_ORDER
         tops = sorted(counts, key=lambda g: (-counts[g], order.index(g) if g in order else 99, g))
         room = GENRE_CHIPS - (1 if any(not genres for genres in tagged.values()) else 0)  # Untagged takes a chip too
         folded = set(tops[room - 1:]) if len(tops) > room else set()

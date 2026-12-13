@@ -15,7 +15,7 @@ while IFS='|' read -r t a g; do
   i=$((i+1)); "$FF" -loglevel error -y -f lavfi -i "sine=frequency=$((200+i*30)):duration=5" -metadata title="$t" -metadata artist="$a" -metadata genre="$g" "$WORK/lib/$(printf %02d $i).mp3"
 done <<'EOF'
 Velvet Skies|Darren Phillips|Deep House
-Brightest Lights|Lane 8|Melodic House
+Brightest Lights|Lane 8|Organic House
 Nightcall|Kavinsky|Synthwave
 Turbo Killer|Carpenter Brut|Darksynth
 Crocketts Theme|Jan Hammer|Outrun
@@ -63,7 +63,7 @@ liked = len(call('/api/liked')[1]['tracks'])
 assert g['total'] == liked == 8 and g['tagged'] + g['untagged'] == liked, g
 assert g['genres'][-1]['genre'] == 'untagged' and chips['untagged']['count'] == 1
 assert chips['synthwave']['count'] == 3 and {s['genre'] for s in chips['synthwave']['subs']} == {'darksynth', 'outrun'}
-assert chips['deep house']['count'] == 2, chips
+assert chips['deep house']['count'] == 2 and [s['genre'] for s in chips['deep house']['subs']] == ['organic house'], chips
 print('ok chips:', ', '.join(f"{c['label']} {c['count']}" for c in g['genres']), f'| total {liked} = /api/liked')
 page = call('/api/liked/genre?name=synthwave&sub=darksynth')[1]
 assert [t['title'] for t in page['tracks']] == ['Turbo Killer'], page
@@ -79,7 +79,7 @@ import json, os, urllib.request
 APP = os.environ['APP'] + '/wizard-music'
 get = lambda p: json.load(urllib.request.urlopen(urllib.request.Request(APP + p, headers={'Origin': os.environ['APP']})))
 assert 'Nightcall' not in [t['title'] for t in get('/api/liked/genre?name=synthwave')['tracks']], 'fix lost on restart'
-assert 'Kiara' in [t['title'] for t in get('/api/liked/genre?name=downtempo&sub=trip+hop')['tracks']]
+assert 'Kiara' in [t['title'] for t in get('/api/liked/genre?name=trip+hop')['tracks']]
 print('ok fix survives a hub restart')
 songs = {t['title']: t['id'] for t in get('/api/liked')['tracks']}
 req = urllib.request.Request(APP + '/api/feedback', data=json.dumps({'id': songs['Take Five'], 'action': 'unlike'}).encode(), headers={'Origin': os.environ['APP'], 'Content-Type': 'application/json'})

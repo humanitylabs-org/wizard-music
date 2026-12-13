@@ -64,6 +64,7 @@ def test_family_grouping_counts_and_untagged_last(hub):
     by = chips(hub)
     assert by['synthwave']['count'] == 2 and {s['genre'] for s in by['synthwave']['subs']} == {'outrun', 'darksynth'}
     assert by['deep house']['count'] == 2 and 'house' not in by  # the wider family steps aside
+    assert by['melodic house']['count'] == 1  # Lane 8 is also melodic house: a style of its own in STYLE_FAMILIES
     assert 'electronic' not in by  # Kavinsky is synthwave, not also "electronic"
     assert by['jazz']['subs'][0]['genre'] == 'cool jazz'
     assert by['untagged']['count'] == 1 and by['untagged']['label'] == 'Untagged'
@@ -87,9 +88,34 @@ def test_sub_style_view_and_labels(hub):
 
 @pytest.mark.parametrize('tag,top', [('Hip-Hop', 'hip hop'), ('R&B', 'r&b and soul'), ('acid house', 'house'), ('k-pop', 'pop'),
                                      ('Retro Wave', 'synthwave'), ('british', ''), ('80s', ''), ('dark synthwave', 'synthwave'),
-                                     ('lo-fi hip hop', 'downtempo'), ('symphonic metal', 'metal')])
+                                     ('lo-fi hip hop', 'lofi'), ('lo fi', 'lofi'), ('symphonic metal', 'metal'),
+                                     ('chillsynth', 'synthwave'), ('tech house', 'house'), ('Hip-Hop/Rap', 'hip hop'),
+                                     ('Drum & Bass', 'drum and bass'), ('mallsoft', 'vaporwave')])
 def test_genre_top(hub, tag, top):
     assert hub.genre_top(tag) == top
+
+
+def test_families_are_style_families(hub):
+    # one map: every style voice collections know is a top-level genre, and its members sit under a style that lists them
+    for style, family in hub.STYLE_FAMILIES.items():
+        assert hub.genre_top(style) == style
+        for tag, weight in family.items():
+            if weight >= hub.GENRE_MEMBER_AT:
+                assert tag in hub.STYLE_FAMILIES or hub.STYLE_FAMILIES[hub.genre_top(tag)].get(tag, 0) >= weight
+    # what a person says maps the same way for a voice collection and a chip
+    for said in ('lo fi', 'synth wave', 'dnb', 'trip-hop'):
+        assert hub.genre_top(said) == hub.style_request(said)
+    assert not set(hub.GENRE_PARENT) - set(hub.GENRE_BROAD) - {t for b in hub.GENRE_BROAD.values() for t in b} - \
+        set(hub.STYLE_FAMILIES) - {t for f in hub.STYLE_FAMILIES.values() for t in f}
+
+
+def test_wider_style_steps_aside(hub):
+    styles(hub, 'Melodic', {'melodic techno': 1, 'techno': .8})
+    styles(hub, 'Both', {'melodic house': 1, 'melodic techno': 1})
+    a = add(hub, 1, 'A', 'Melodic')
+    b = add(hub, 2, 'B', 'Both')
+    assert [g for g, _ in hub.auto_genres(hub.track(a))] == ['melodic techno']  # techno holds melodic techno fully
+    assert sorted(g for g, _ in hub.auto_genres(hub.track(b))) == ['melodic house', 'melodic techno']  # near twins stay
 
 
 def test_at_most_three_genres_and_title_and_file_tags(hub):
@@ -130,7 +156,7 @@ def test_manual_fix_wins_and_survives_retag_and_restart(hub, tmp_path):
 
 
 def test_many_genres_fold_into_other(hub):
-    tops = list(hub.GENRE_TOPS)[:15]
+    tops = hub.GENRE_ORDER[:15]
     for i, top in enumerate(tops):
         styles(hub, f'Artist {i}', {top: 1})
         for j in range(15 - i):  # sizes 15, 14, ... so the order is known
