@@ -142,6 +142,25 @@ describe('Your genres (wizard-music#154)', () => {
     expect(JSON.parse(fix.body!)).toEqual({ id: 'yt:t0', genre: 'synthwave', how: 'not' })
   })
 
+  it('a long press on a song (touch, for iOS) opens its menu and the tap that ends it does not play', async () => {
+    switchOn = true
+    const view = await mountMusic()
+    await click(view.querySelector('section[aria-label="Liked songs"] [aria-label="Your genres"] button'))
+    const row = view.querySelector('.music-genre-row')!
+    vi.useFakeTimers()
+    try {
+      await act(async () => { row.dispatchEvent(new TouchEvent('touchstart', { bubbles: true })); vi.advanceTimersByTime(600) })
+      const end = new TouchEvent('touchend', { bubbles: true, cancelable: true })
+      await act(async () => { row.dispatchEvent(end) })
+      expect(end.defaultPrevented).toBe(true)
+    } finally { vi.useRealTimers() }
+    await act(async () => { await flush() })
+    expect(document.querySelector('dialog[aria-label="Genres of Song 0"]')).not.toBeNull()
+    const quick = new TouchEvent('touchend', { bubbles: true, cancelable: true })
+    row.dispatchEvent(new TouchEvent('touchstart', { bubbles: true })); row.dispatchEvent(quick)
+    expect(quick.defaultPrevented).toBe(false) // a normal tap still plays
+  })
+
   it('the agent open link ?liked-genre= opens that genre', async () => {
     switchOn = true
     history.replaceState({ wizardMusic: 'root' }, '', '?liked-genre=synthwave')

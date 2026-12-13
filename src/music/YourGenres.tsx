@@ -53,6 +53,20 @@ function usePolled<T>(load: () => Promise<T>): { value: T | null; error: string;
   return { value, error, reload }
 }
 
+/** A long press opens the song's menu: touch events, because iOS Safari never sends contextmenu for one. The tap
+ * that ends a long press is swallowed, so it does not also start the song. */
+const LONG_PRESS_MS = 550
+let pressTimer = 0, pressed = false
+export function longPress(open: () => void) {
+  const cancel = () => { window.clearTimeout(pressTimer); pressTimer = 0 }
+  return {
+    onTouchStart: () => { cancel(); pressed = false; pressTimer = window.setTimeout(() => { pressed = true; pressTimer = 0; open() }, LONG_PRESS_MS) },
+    onTouchMove: cancel,
+    onTouchCancel: cancel,
+    onTouchEnd: (event: { preventDefault(): void }) => { cancel(); if (pressed) { pressed = false; event.preventDefault() } },
+  }
+}
+
 const chipText = (chip: GenreChip) => <><span>{chip.label}</span><small>{chip.count}</small></>
 
 /** "Your genres": one chip per genre among the liked songs, biggest first, Untagged last. */
@@ -111,7 +125,7 @@ export function GenreView({ open, back, onSub, onPlay, onAdd, renderRow, notify 
     {error && !value ? <div className="music-card music-error"><p>{error}</p><button type="button" className="music-pill" onClick={reload}>Try again</button></div>
       : !value ? <p className="music-status" role="status">Loading your liked songs…</p>
       : !tracks.length ? <p className="music-empty">No liked songs here any more.</p>
-      : <div className="music-list">{tracks.map((track) => <div key={track.id} className="music-genre-row" onContextMenu={(event) => { event.preventDefault(); setFixing(track) }}>
+      : <div className="music-list">{tracks.map((track) => <div key={track.id} className="music-genre-row" onContextMenu={(event) => { event.preventDefault(); setFixing(track) }} {...longPress(() => setFixing(track))}>
         {renderRow(track, () => setFixing(track))}
       </div>)}</div>}
     {fixing && <Sheet label={`Genres of ${fixing.title}`} onClose={() => { setFixing(null); setAdding('') }}>

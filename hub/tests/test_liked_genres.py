@@ -138,6 +138,25 @@ def test_many_genres_fold_into_other(hub):
     assert len(got) == hub.GENRE_CHIPS and got[-1]['genre'] == 'other'
     assert [s['genre'] for s in got[-1]['subs']] == tops[11:]
     assert hub.liked_by_genre('other', tops[12])['count'] == 3
+    add(hub, 9999, 'No tags', 'Nobody Known')  # Untagged takes one of the 12 chips too
+    hub._liked_genres_cache['at'] = 0.0
+    got = hub.liked_genres()['genres']
+    assert len(got) == hub.GENRE_CHIPS and [c['genre'] for c in got[-2:]] == ['other', 'untagged']
+    assert [s['genre'] for s in got[-2]['subs']] == tops[10:]
+
+
+def test_scan_keeps_file_genre_and_forgets_removed_files(hub, tmp_path):
+    from tinytag import TinyTag  # noqa: F401  (the scan reads tags with it)
+    hub.LIBRARY = tmp_path / 'lib'
+    hub.LIBRARY.mkdir()
+    song = hub.LIBRARY / 'a.mp3'
+    song.write_bytes(b'')
+    hub.scan_library()
+    tid = hub.db("SELECT id FROM tracks WHERE source='library'")[0][0]
+    assert hub.db('SELECT COUNT(*) FROM file_genres WHERE id=?', (tid,))[0][0] == 1
+    song.unlink()
+    hub.scan_library()
+    assert hub.db('SELECT COUNT(*) FROM file_genres')[0][0] == 0
 
 
 class Fake:

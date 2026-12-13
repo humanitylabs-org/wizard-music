@@ -582,6 +582,7 @@ def scan_library() -> int:
     for tid in known:
         if tid not in seen:
             db("DELETE FROM tracks WHERE id=?", (tid,))
+            db("DELETE FROM file_genres WHERE id=?", (tid,))
     return len(seen)
 
 
@@ -1565,7 +1566,8 @@ def _liked_genre_map() -> tuple[list[dict], dict[str, list[tuple[str, str]]], li
                 counts[g] = counts.get(g, 0) + 1
         order = list(GENRE_TOPS)
         tops = sorted(counts, key=lambda g: (-counts[g], order.index(g) if g in order else 99, g))
-        folded = set(tops[GENRE_CHIPS - 1:]) if len(tops) > GENRE_CHIPS else set()
+        room = GENRE_CHIPS - (1 if any(not genres for genres in tagged.values()) else 0)  # Untagged takes a chip too
+        folded = set(tops[room - 1:]) if len(tops) > room else set()
         members: dict[str, list[tuple[str, str]]] = {}
         for tid, genres in tagged.items():
             chips: list[tuple[str, str]] = []
