@@ -106,6 +106,10 @@ _db.executescript(
     -- Wizard-owned playlists of single songs (wizard-music#39): name, description, ordered JSON list of track ids.
     CREATE TABLE IF NOT EXISTS song_playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
         ids TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+    -- Your genres (wizard-music#154): a music file's own genre tag, and the owner's fixes to a liked song's genres
+    -- (how: not = never this genre, add = always this genre); fixes win over every automatic tag.
+    CREATE TABLE IF NOT EXISTS file_genres (id TEXT PRIMARY KEY, genre TEXT);
+    CREATE TABLE IF NOT EXISTS genre_fixes (id TEXT, genre TEXT, sub TEXT, how TEXT, at REAL, PRIMARY KEY (id, genre));
     -- What style is this? (wizard-music#152): the AI's genre answer per song (track id, or q:<artist>|<title>), JSON.
     CREATE TABLE IF NOT EXISTS track_genre (key TEXT PRIMARY KEY, answer TEXT NOT NULL, at REAL NOT NULL);
     """
@@ -562,7 +566,7 @@ def scan_library() -> int:
             continue
         tid = f"lib:{_lib_id(path)}"
         seen.add(tid)
-        title, artist, album, dur = path.stem, "", path.parent.name if path.parent != LIBRARY else "", 0
+        title, artist, album, dur, genre = path.stem, "", path.parent.name if path.parent != LIBRARY else "", 0, ""
         if TinyTag:
             try:
                 meta = TinyTag.get(path)
@@ -570,8 +574,10 @@ def scan_library() -> int:
                 artist = meta.artist or ""
                 album = meta.album or album
                 dur = int((meta.duration or 0) * 1000)
+                genre = str(getattr(meta, "genre", "") or "")[:80]
             except Exception:
                 pass
+        db("INSERT OR REPLACE INTO file_genres(id,genre) VALUES(?,?)", (tid, genre))  # Your genres (wizard-music#154)
         db(
             "INSERT OR REPLACE INTO tracks(id,title,artist,album,duration_ms,thumb,source,path,updated) VALUES(?,?,?,?,?,?,?,?,?)",
             (tid, title, artist or "Your library", album, dur, "", "library", str(path), time.time()),
@@ -580,6 +586,7 @@ def scan_library() -> int:
     for tid in known:
         if tid not in seen:
             db("DELETE FROM tracks WHERE id=?", (tid,))
+            db("DELETE FROM file_genres WHERE id=?", (tid,))
     return len(seen)
 
 
@@ -935,7 +942,9 @@ STYLE_FAMILIES = {
 STYLE_SAID = {"synth wave": "synthwave", "retro wave": "synthwave", "outrun": "synthwave", "retrowave": "synthwave",
               "vapor wave": "vaporwave", "chill wave": "chillwave", "lo fi": "lofi", "lo-fi": "lofi", "dnb": "drum and bass",
               "d and b": "drum and bass", "drum n bass": "drum and bass", "trip-hop": "trip hop", "triphop": "trip hop",
-              "minimal deep house": "deep house", "nu disco": "disco", "chill out": "downtempo", "chillout": "downtempo"}
+              "minimal deep house": "deep house", "nu disco": "disco", "chill out": "downtempo", "chillout": "downtempo",
+              "drum & bass": "drum and bass", "hiphop": "hip hop", "hip-hop": "hip hop",
+              "rnb": "r&b", "r and b": "r&b", "rhythm and blues": "r&b"}
 _STYLE_FILLER = re.compile(r"\b(?:i(?:'ve| have)?\s+(?:liked|like|love|loved|saved|curated)|that|which|you know|of|mine|my|own|"
                            r"some|favou?rites?|faves?|collection|playlist|station|mix|radio|music|songs?|tracks?|stuff|tunes|"
                            r"genre|kind|type|the|me|from|out of|all)\b", re.I)
@@ -1379,15 +1388,18 @@ def queue_style(name: str, title: str = "", front: bool = False):
         _style_cv.notify()
 
 
-def queue_styles_for(tid: str):
+def queue_styles_for(tid: str, front: bool = False):
     t = track(tid)
     for name in artist_names((t or {}).get("artist", "")):
-        queue_style(name, (t or {}).get("title", ""))
+        queue_style(name, (t or {}).get("title", ""), front)
 
 
 def backfill_styles():
-    for t, _ in your_tracks():
-        queue_styles_for(t["id"])
+    ids = [t["id"] for t, _ in your_tracks()]
+    seen = set(ids)
+    ids += [t["id"] for t in liked_all() if t["id"] not in seen]  # every liked song, for Your genres (#154)
+    for tid in ids:
+        queue_styles_for(tid)
 
 
 def _style_loop():
@@ -1398,9 +1410,260 @@ def _style_loop():
             name, title = _style_q.popleft()
         try:
             tag_artist(name, title)
+            _liked_genres_cache["at"] = 0.0  # Your genres shows the new tags on its next read (#154)
         except Exception as exc:
             print("style lookup failed", name, repr(exc), file=sys.stderr)
             time.sleep(5)
+
+
+# ---------------------------------------------------------------- Your genres (wizard-music#154)
+# "Browse my liked tracks by auto-tag genre, almost like playlists that have been auto-created" (the owner,
+# 13 Dec 2026). Every liked song gets 1 to 3 genres from the tags this box already keeps (artist styles from
+# MusicBrainz or related artists, the song's catalog genre, its file's own genre tag, a style named in its title),
+# mapped onto one short list of top-level genres; sub-styles (darksynth, outrun) sit inside their top genre. The
+# owner's own fixes (genre_fixes) always win and outlive every re-tag. Computed from the tags on each read, so a
+# like, an unlike or a finished lookup shows up at once; they are never playlists and never mix into Your playlists.
+# Families come from STYLE_FAMILIES, the same map voice collections and Home chips use: each of its styles is a
+# top-level genre, and every other tag it lists (at GENRE_MEMBER_AT or more) sits under the style that lists it most
+# strongly, the first one listed on a tie (darksynth and outrun under Synthwave). STYLE_FAMILIES only knows electronic
+# styles, so GENRE_BROAD adds the wide genres it has no entry for, with no tag that STYLE_FAMILIES already places.
+GENRE_BROAD = {  # wide genre -> its sub-styles; order = tie-break after STYLE_FAMILIES
+    "electronic": ["electronica", "dance", "edm", "idm", "dubstep", "electro", "bass music", "future bass", "big room",
+                   "glitch", "breakbeat", "breaks", "uk garage"],
+    "pop": ["synthpop", "synth pop", "dance pop", "indie pop", "k pop", "kpop", "electropop", "dream pop", "art pop", "j pop",
+            "teen pop", "pop rock"],
+    "rock": ["indie rock", "alternative rock", "classic rock", "punk", "punk rock", "post punk", "indie", "alternative",
+             "shoegaze", "new wave", "psychedelic rock", "grunge", "hard rock", "garage rock", "post rock"],
+    "metal": ["heavy metal", "death metal", "black metal", "metalcore", "thrash metal", "doom metal"],
+    "hip hop": ["rap", "trap", "drill", "boom bap", "conscious hip hop"],
+    "r&b and soul": ["r&b", "soul", "neo soul", "funk", "contemporary r&b", "motown"],
+    "jazz": ["smooth jazz", "jazz fusion", "bebop", "cool jazz", "hard bop", "vocal jazz", "modal jazz"],
+    "classical": ["soundtrack", "score", "orchestral", "modern classical", "neoclassical", "piano", "opera"],
+    "folk and country": ["folk", "country", "americana", "singer songwriter", "bluegrass", "indie folk"],
+    "latin": ["reggaeton", "salsa", "bossa nova", "latin pop", "cumbia", "bachata"],
+    "reggae": ["dub", "dancehall", "ska", "roots reggae"],
+    "blues": ["delta blues", "blues rock"],
+    "world": ["afrobeats", "afrobeat", "afropop", "world music"],
+}
+GENRE_MEMBER_AT = 0.6  # a tag STYLE_FAMILIES lists more weakly than this in every family is no sub-style of any
+
+
+def _genre_tree() -> tuple[dict[str, str], dict[str, set[str]]]:
+    """(tag -> top genre, top genre -> the narrower tops that make it step aside), both from STYLE_FAMILIES."""
+    parent = {tag: top for top, subs in GENRE_BROAD.items() for tag in (top, *subs)}
+    strongest: dict[str, tuple[float, str]] = {}
+    for style, family in STYLE_FAMILIES.items():
+        for tag, weight in family.items():
+            if tag not in STYLE_FAMILIES and weight >= GENRE_MEMBER_AT and weight > strongest.get(tag, (0.0, ""))[0]:
+                strongest[tag] = (weight, style)
+    parent.update({tag: style for tag, (_, style) in strongest.items()})
+    parent.update({style: style for style in STYLE_FAMILIES})
+    # A wider style steps aside for a narrower one it holds almost fully when that one does not hold it back
+    # (house for deep house, techno for melodic techno), and "electronic" for any style STYLE_FAMILIES names.
+    umbrella = {style: {other for other, w in family.items() if other != style and other in STYLE_FAMILIES and w >= 0.9
+                        and STYLE_FAMILIES[other].get(style, 0.0) < 0.9}
+                for style, family in STYLE_FAMILIES.items()}
+    umbrella["electronic"] = set(STYLE_FAMILIES)
+    return parent, umbrella
+
+
+GENRE_PARENT, GENRE_UMBRELLA = _genre_tree()
+GENRE_ORDER = [*STYLE_FAMILIES, *GENRE_BROAD]
+GENRE_LABELS = {"r&b and soul": "R&B and soul", "untagged": "Untagged", "other": "Other genres"}
+GENRE_TAG_AT = 0.5   # how strongly a tag must describe a song to give it a genre
+GENRE_MAX = 3        # genres per song
+GENRE_CHIPS = 12     # top-level chips at most; the smallest fold into "Other genres"
+_liked_genres_cache: dict = {"at": 0.0, "value": None}
+_liked_genres_lock = threading.Lock()
+
+
+def genre_name(tag: str) -> str:
+    """'Hip-Hop' -> 'hip hop', 'Retro Wave' -> 'synthwave', 'Hip-Hop/Rap' -> 'hip hop rap'. A tag the families know
+    keeps its own name (outrun stays outrun, a sub-style of Synthwave); other spoken forms go through STYLE_SAID."""
+    name = re.sub(r"\s+", " ", re.sub(r"[_/]+", " ", (tag or "").strip().lower())).strip(" .,")
+    if name in GENRE_PARENT:
+        return name
+    name = STYLE_SAID.get(name, name)
+    if name not in GENRE_PARENT and "-" in name:
+        name = re.sub(r"\s*-+\s*", " ", name).strip()
+        name = STYLE_SAID.get(name, name)
+    return name
+
+
+def genre_top(tag: str) -> str:
+    """The top-level genre a tag belongs to ('' when it names no genre, e.g. 'british' or '80s'). A tag the families
+    don't list by name goes by its last words: 'acid house' -> house, 'symphonic metal' -> metal."""
+    name = genre_name(tag)
+    if name in GENRE_PARENT:
+        return GENRE_PARENT[name]
+    words = name.split()
+    for i in range(1, len(words)):
+        tail = " ".join(words[i:])
+        if tail in GENRE_PARENT:
+            return GENRE_PARENT[tail]
+    return ""
+
+
+def genre_label(genre: str) -> str:
+    return GENRE_LABELS.get(genre) or style_label(genre)
+
+
+def file_genre(tid: str) -> str:
+    rows = db("SELECT genre FROM file_genres WHERE id=?", (tid,))
+    return (rows[0][0] or "") if rows else ""
+
+
+def song_tags(t: dict) -> dict[str, float]:
+    """Every tag this box keeps for a song: the What style is this? tags (wizard-music#152: its artists' styles, its
+    Apple genre, style words beside its title or in its album), plus its file's own genre and its catalog genres.
+    Never looks anything up itself: the background lookup queue does that at MusicBrainz's pace."""
+    tags = genre_tags(t, look_up=False, known=lambda tag: bool(genre_top(tag)))[0]
+    own = genre_name(file_genre(t["id"]))
+    if own:  # what the owner's own file says
+        tags[own] = max(tags.get(own, 0.0), 0.8)
+    for genre in catalog_genres(t["id"]) or []:
+        name = genre_name(genre)
+        if name:
+            tags[name] = max(tags.get(name, 0.0), 0.6)
+    return tags
+
+
+def auto_genres(t: dict, skip: set[str] = frozenset()) -> list[tuple[str, str]]:
+    """[(top genre, sub-style or '')], strongest first, at most GENRE_MAX; `skip` = genres the owner said it is not
+    (left out before a wider genre steps aside, so "Not deep house" leaves a deep house song under House)."""
+    best: dict[str, tuple[float, str, float]] = {}  # top -> (score, best sub-style, its weight)
+    for tag, w in song_tags(t).items():
+        if w < GENRE_TAG_AT:
+            continue
+        name = genre_name(tag)
+        top = genre_top(name)
+        if not top:
+            continue
+        score, sub, sub_w = best.get(top, (0.0, "", 0.0))
+        if name != top and (w > sub_w or (w == sub_w and name < sub)):
+            sub, sub_w = name, w
+        best[top] = (max(score, w), sub, sub_w)
+    order = GENRE_ORDER
+    ranked = sorted((g for g in best if g not in skip), key=lambda g: (-best[g][0], order.index(g) if g in order else 99))
+    ranked = [g for g in ranked if not (GENRE_UMBRELLA.get(g, set()) & set(ranked))]
+    return [(g, best[g][1]) for g in ranked[:GENRE_MAX]]
+
+
+def genre_fixes() -> dict[str, list[tuple[str, str, str]]]:
+    out: dict[str, list[tuple[str, str, str]]] = {}
+    for tid, genre, sub, how in db("SELECT id, genre, sub, how FROM genre_fixes ORDER BY at"):
+        out.setdefault(tid, []).append((genre, sub or "", how))
+    return out
+
+
+def song_genres(t: dict, fixes: list[tuple[str, str, str]] | None = None) -> list[tuple[str, str]]:
+    """A liked song's genres: the auto tags, then the owner's fixes ("Not deep house", "Add genre: jazz") on top."""
+    fixes = fixes if fixes is not None else genre_fixes().get(t["id"], [])
+    genres = auto_genres(t, {genre for genre, _, how in fixes if how == "not"})
+    for genre, sub, how in fixes:
+        genres = [g for g in genres if g[0] != genre]
+        if how == "add":
+            genres.append((genre, sub))
+    return genres
+
+
+def set_genre_fix(tid: str, genre: str, how: str) -> dict:
+    """The owner says a liked song is not <genre> (how='not') or is <genre> (how='add'); 'clear' forgets the fix."""
+    if how not in ("not", "add", "clear"):
+        raise ValueError("how must be not, add or clear")
+    if not track(tid):
+        raise LookupError("unknown song")
+    name = genre_name(str(genre))[:60]
+    if not name or name in ("untagged", "other"):
+        raise ValueError("genre required")
+    top = genre_top(name) or name
+    sub = name if name != top else ""
+    if how == "clear":
+        db("DELETE FROM genre_fixes WHERE id=? AND genre=?", (tid, top))
+    else:
+        db("INSERT OR REPLACE INTO genre_fixes(id,genre,sub,how,at) VALUES(?,?,?,?,?)", (tid, top, sub, how, time.time()))
+    _liked_genres_cache["at"] = 0.0
+    t = track(tid)
+    return {"id": tid, "genres": [genre_label(g) for g, _ in song_genres(t)]}
+
+
+def _liked_genre_map() -> tuple[list[dict], dict[str, list[tuple[str, str]]], list[dict]]:
+    """(liked songs newest first, id -> [(chip genre, sub chip)], chips). Cached for a few seconds."""
+    with _liked_genres_lock:
+        if _liked_genres_cache["value"] and time.time() - _liked_genres_cache["at"] < 5:
+            return _liked_genres_cache["value"]
+        songs = liked_all()
+        fixes = genre_fixes()
+        tagged = {t["id"]: song_genres(t, fixes.get(t["id"], [])) for t in songs}
+        counts: dict[str, int] = {}
+        for genres in tagged.values():
+            for g, _ in genres:
+                counts[g] = counts.get(g, 0) + 1
+        order = GENRE_ORDER
+        tops = sorted(counts, key=lambda g: (-counts[g], order.index(g) if g in order else 99, g))
+        room = GENRE_CHIPS - (1 if any(not genres for genres in tagged.values()) else 0)  # Untagged takes a chip too
+        folded = set(tops[room - 1:]) if len(tops) > room else set()
+        members: dict[str, list[tuple[str, str]]] = {}
+        for tid, genres in tagged.items():
+            chips: list[tuple[str, str]] = []
+            for g, sub in genres:
+                chip = ("other", g) if g in folded else (g, sub)
+                if not any(c == chip[0] and (chip[0] != "other" or s == chip[1]) for c, s in chips):
+                    chips.append(chip)
+            members[tid] = chips or [("untagged", "")]
+        chips_out: dict[str, dict] = {}
+        for tid, chips in members.items():
+            for chip, sub in chips:
+                entry = chips_out.setdefault(chip, {"genre": chip, "label": genre_label(chip), "count": 0, "ids": set(), "subs": {}})
+                entry["ids"].add(tid)
+                if sub:
+                    entry["subs"].setdefault(sub, set()).add(tid)
+        rank = {g: i for i, g in enumerate(tops)}
+        listed = sorted(chips_out.values(), key=lambda c: (c["genre"] == "untagged", c["genre"] == "other",
+                                                          -len(c["ids"]), rank.get(c["genre"], 99)))
+        chips_list = []
+        for c in listed:
+            subs = sorted(c["subs"].items(), key=lambda kv: (-len(kv[1]), kv[0]))
+            chips_list.append({"genre": c["genre"], "label": c["label"], "count": len(c["ids"]),
+                               "subs": [{"genre": s, "label": genre_label(s), "count": len(ids)} for s, ids in subs]})
+        value = (songs, members, chips_list)
+        _liked_genres_cache.update(at=time.time(), value=value)
+        return value
+
+
+def liked_genres() -> dict:
+    """Your genres: one chip per genre among your liked songs, biggest first, Untagged last (never dropped)."""
+    songs, members, chips = _liked_genre_map()
+    untagged = sum(1 for tid in members if members[tid][0][0] == "untagged")
+    pending = 0
+    for t in songs:
+        if members[t["id"]][0][0] == "untagged" and ONLINE:
+            if any(artist_styles(_key(n)) is None for n in artist_names(t.get("artist", ""))):
+                pending += 1  # its artist is still being looked up in the background
+    return {"genres": chips, "total": len(songs), "tagged": len(songs) - untagged, "untagged": untagged, "pending": pending}
+
+
+def liked_by_genre(name: str, sub: str = "") -> dict:
+    """The liked songs under one genre chip (and one sub-style chip inside it), newest like first."""
+    songs, members, chips = _liked_genre_map()
+    want = genre_name(name)
+    if want not in ("untagged", "other"):
+        want = genre_top(want) or want
+    want_sub = genre_name(sub) if sub else ""
+    chip = next((c for c in chips if c["genre"] == want), None)
+    other = next((c for c in chips if c["genre"] == "other"), None)
+    if not chip and other and any(s["genre"] == want for s in other["subs"]):
+        chip, want, want_sub = other, "other", want  # a smaller genre folded into "Other genres" is still found by name
+    if not chip:
+        raise LookupError("no liked songs in that genre")
+    out = []
+    for t in songs:
+        hit = [s for g, s in members[t["id"]] if g == want]
+        if hit and (not want_sub or want_sub in hit):
+            labels = [genre_label(s if g == "other" else g) for g, s in members[t["id"]] if g != "untagged"]
+            out.append({**t, "genres": labels})
+    return {"genre": chip["genre"], "label": chip["label"], "sub": want_sub,
+            "subLabel": genre_label(want_sub) if want_sub else "", "count": len(out), "subs": chip["subs"], "tracks": out}
 
 
 # ---------------------------------------------------------------- Scenes and tempo (wizard-music#125)
@@ -3146,16 +3409,18 @@ def _genre_like(tag: str) -> bool:
     return bool(GENRE_WORD.search(tag or "")) and len(tag) <= 40
 
 
-def genre_tags(t: dict, look_up: bool = True, late: list | None = None) -> tuple[dict[str, float], list[str]]:
+def genre_tags(t: dict, look_up: bool = True, late: list | None = None,
+               known=None) -> tuple[dict[str, float], list[str]]:
     """Every style tag Music can reach for one song, merged (tag -> weight 0..1), and where they came from.
 
-    late: gets the key of each artist whose tags are still unknown after the wait (still looking, or MusicBrainz busy)."""
+    late: gets the key of each artist whose tags are still unknown after the wait (still looking, or MusicBrainz busy).
+    known: also keeps a tag it says is a genre although GENRE_WORD misses it (Your genres: 'outrun', 'mallsoft')."""
     tags: dict[str, float] = {}
     sources: list[str] = []
 
     def add(tag: str, weight: float, source: str):
         tag = re.sub(r"\s+", " ", (tag or "").strip().lower())
-        if not tag or not _genre_like(tag):
+        if not tag or not (_genre_like(tag) or (known and len(tag) <= 40 and known(tag))):
             return
         tags[tag] = round(max(tags.get(tag, 0.0), weight), 3)
         if source not in sources:
@@ -3895,6 +4160,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, home())
             if path == "/api/liked":  # all liked songs (wizard-music#63, on for everyone since #72)
                 return self._json(200, {"tracks": liked_all()})
+            if path == "/api/liked/genres":  # Your genres (wizard-music#154)
+                return self._json(200, liked_genres())
+            if path == "/api/liked/genre":
+                try:
+                    return self._json(200, liked_by_genre((qs.get("name") or [""])[0][:80], (qs.get("sub") or [""])[0][:80]))
+                except LookupError as exc:
+                    return self._json(404, {"error": str(exc)})
             if path == "/api/scores":  # points per song, with the raw counts behind them
                 return self._json(200, scores(int(qs.get("limit", ["0"])[0] or 0)))
             if path in ("/api/account-library/status", "/api/account-library/playlists", "/api/account-library/likes", "/api/account-library/playlist"):
@@ -3962,6 +4234,13 @@ class Handler(BaseHTTPRequestHandler):
                 if identify.handle(self,url.path,urllib.parse.parse_qs(url.query),sys.modules[__name__]): return
             body = self._body()
             if identify.handle(self,url.path,urllib.parse.parse_qs(url.query),sys.modules[__name__],body): return
+            if url.path == "/api/liked/genre-fix":  # "Not deep house" / "Add genre…" (wizard-music#154)
+                try:
+                    return self._json(200, set_genre_fix(str(body.get("id", ""))[:40], str(body.get("genre", "")), str(body.get("how", ""))))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except LookupError as exc:
+                    return self._json(404, {"error": str(exc)})
             if url.path == '/api/playlists':
                 try:
                     return self._json(200, save_playlist(body))
@@ -4036,6 +4315,7 @@ class Handler(BaseHTTPRequestHandler):
                     db("INSERT OR REPLACE INTO likes(id,value,at) VALUES(?,?,?)", (tid, value, time.time()))
                     db("INSERT INTO feedback_log(id,at,action) VALUES(?,?,?)", (tid, time.time(), action))
                     _collections_cache["at"] = 0.0
+                    _liked_genres_cache["at"] = 0.0
                     taste_changed()
                     if tid.startswith("lib:"):
                         kick_library()
@@ -4043,7 +4323,7 @@ class Handler(BaseHTTPRequestHandler):
                         learned = learn_dislike(tid)
                     elif action == "like":
                         queue_info(tid)
-                        queue_styles_for(tid)
+                        queue_styles_for(tid, front=True)  # Your genres shows a new like within seconds (#154)
                 else:
                     fresh = record_play(tid, action, str(body.get("eventId", "")))
                     if action == "played" and fresh:

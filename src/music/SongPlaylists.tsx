@@ -7,7 +7,7 @@ import './playlists.css'
 
 const useSongPlaylists = () => useSyncExternalStore(songPlaylistControl.subscribe, songPlaylistControl.snapshot, songPlaylistControl.snapshot)
 
-/** A bottom sheet (shared WzSheet + Back), open while mounted. */
+/** A bottom sheet (shared WzSheet + Back), open while mounted. Also used by Your genres (wizard-music#154). */
 export function Sheet({ label, onClose, children, className = '' }: { label: string; onClose(): void; children: ReactNode; className?: string }) {
   const dialog = useRef<HTMLDialogElement>(null), close = useRef(onClose)
   close.current = onClose
@@ -34,7 +34,7 @@ function NameForm({ initial = '', action, busy, onSubmit }: { initial?: string; 
   </form>
 }
 
-const shuffled = <T,>(items: T[]) => { const out = [...items]; for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]] } return out }
+export const shuffled = <T,>(items: T[]) => { const out = [...items]; for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]] } return out }
 
 function Detail({ item, onPlay, notify }: { item: SongPlaylist; onPlay(tracks: MusicTrack[], index: number): Promise<void>; notify(message: string): void }) {
   const state = useSongPlaylists()
