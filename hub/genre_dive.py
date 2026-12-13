@@ -1,4 +1,4 @@
-"""Deeper dive on the "What style is this?" answer (wizard-music#153, v2 of #152).
+"""Deeper dive on the "What style is this?" answer (wizard-music issue 153, version 2 of the genre card).
 
 On request only, Music asks the box's Search app (slot `web-search`, declared in wizard.md `uses:`) how people
 describe a track or its artist, hands the result snippets to the owner's AI through the Connection Router, and keeps
