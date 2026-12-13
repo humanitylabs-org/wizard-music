@@ -9,7 +9,7 @@ import { MusicApp } from '../src/music/MusicApp'
 import { installMusicBack } from '../src/music/back'
 import { SWITCHES } from '../server/switches.mjs'
 import { musicRoute } from '../server/music.mjs'
-import { genreRequest, handleMcp } from '../server/mcp.mjs'
+import { likedGenreRequest as genreRequest, handleMcp } from '../server/mcp.mjs'
 import { readFileSync } from 'node:fs'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true

@@ -275,3 +275,14 @@ def test_backfill_keeps_musicbrainz_at_one_request_per_second(hub, monkeypatch):
 def test_your_genres_are_not_playlists(hub):
     library(hub)
     assert hub.song_playlists() == [] and hub.saved_playlists() == []
+
+
+def test_tags_come_from_the_what_style_source(hub):
+    # one tag source with What style is this? (wizard-music#152): a genre written beside the title counts
+    tid = add(hub, 1, 'Velvet Skies (Deep House Mix)', 'Someone New')
+    assert hub.liked_by_genre('deep house')['tracks'][0]['id'] == tid
+    # Your genres also keeps family tags the card's word list misses; the card's own tags stay as they were
+    styles(hub, 'Kavinsky', {'outrun': 1})
+    t = hub.track(add(hub, 2, 'Nightcall', 'Kavinsky'))
+    assert 'outrun' not in hub.genre_tags(t, look_up=False)[0]
+    assert 'outrun' in hub.song_tags(t) and hub.auto_genres(t) == [('synthwave', 'outrun')]

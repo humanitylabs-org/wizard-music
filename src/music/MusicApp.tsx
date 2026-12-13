@@ -7,6 +7,7 @@ import { SwipeDeck, type SwipeDirection } from './swipe'
 import { Playlists } from './Playlists'
 import { AddGlyph, SongPlaylists } from './SongPlaylists'
 import { songPlaylistControl } from './songPlaylists'
+import { StyleButton, type StyleAnswer } from './StyleCard'
 import { cacheSwitches, cachedSwitches, fetchSwitches, LEVEL_MIN, readLevel, writeLevel, type SwitchStates } from './level'
 import { genreBack, leaveEntry, likedBack, searchBack } from './back'
 import { GenreChips, GenreView, LIKES_CHANGED, MoreGlyph, type GenreOpen } from './YourGenres'
@@ -30,7 +31,9 @@ export const musicApi = {
   liked: () => musicJson<{ tracks: MusicTrack[] }>(BASE + 'api/liked'),
   settings: (online: boolean) => musicJson<{online: boolean}>(BASE + 'api/settings', { method: 'POST', body: JSON.stringify({online}) }),
   search: (q: string, signal?: AbortSignal) => musicJson<{ tracks: MusicTrack[] }>(`${BASE}api/search?q=${encodeURIComponent(q)}`, { signal }),
-  station: (seed: { trackId?: string; query?: string; label?: string }) => musicJson<{ station: MusicStation; tracks: MusicTrack[] }>(BASE + 'api/station', { method: 'POST', body: JSON.stringify(seed) }),
+  station: (seed: { trackId?: string; query?: string; label?: string; curate?: boolean; note?: string }) => musicJson<{ station: MusicStation; tracks: MusicTrack[] }>(BASE + 'api/station', { method: 'POST', body: JSON.stringify(seed) }),
+  /** What style is this? (wizard-music#152): a song's genre card; refresh asks again without the kept answer. */
+  genre: (song: { id?: string; title: string; artist: string }, refresh = false) => musicJson<StyleAnswer>(`${BASE}api/genre?${new URLSearchParams({ ...(song.id ? { id: song.id } : { title: song.title, artist: song.artist }), ...(refresh ? { refresh: '1' } : {}) })}`),
   /** A More like this station's header and seed (wizard-music#90); wait=true waits for the AI's picks. */
   stationView: (id: string, wait = false) => musicJson<{ station: MusicStation; seed: MusicTrack | null; tracks: MusicTrack[] }>(`${BASE}api/station/${id}?wait=${wait ? 1 : 0}&peek=0`),
   feedback: (id: string, action: FeedbackAction, upcoming: string[] = []) => musicJson<FeedbackResult>(BASE + 'api/feedback', { method: 'POST', body: JSON.stringify({ id, action, upcoming }) }),
@@ -944,6 +947,7 @@ export function NowPlaying({ onClose, notify }: { onClose: () => void; notify: (
         <button type="button" className="music-icon-button big" data-wz-key="k" data-wz-key-label="Next" aria-label="Next" onClick={() => changeTrack('next', track, snapshot)}><NextGlyph /></button>
         <button type="button" className={`music-icon-button music-thumb music-like${liked ? ' on' : ''}`} aria-pressed={liked} aria-label={liked ? 'Thumbs up (on)' : 'Thumbs up'} onClick={like}><ThumbUpGlyph filled={liked} /></button>
       </div>
+      <div className="music-now-actions"><StyleButton song={track} notify={notify} /></div>
       {snapshot.buffering && (snapshot.wantPlaying ?? true) && !snapshot.error && longStart(track) && <p className="music-status music-long-note" role="status">Getting this mix ready. Long mixes can take up to a minute the first time.</p>}
       {reconnecting && !snapshot.error && <p className="music-status music-reconnecting-note" role="status">Reconnecting to the phone player…</p>}
       {snapshot.error && <p className="music-status" role="status">{snapshot.error}</p>}

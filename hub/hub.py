@@ -109,6 +109,8 @@ _db.executescript(
     -- (how: not = never this genre, add = always this genre); fixes win over every automatic tag.
     CREATE TABLE IF NOT EXISTS file_genres (id TEXT PRIMARY KEY, genre TEXT);
     CREATE TABLE IF NOT EXISTS genre_fixes (id TEXT, genre TEXT, sub TEXT, how TEXT, at REAL, PRIMARY KEY (id, genre));
+    -- What style is this? (wizard-music#152): the AI's genre answer per song (track id, or q:<artist>|<title>), JSON.
+    CREATE TABLE IF NOT EXISTS track_genre (key TEXT PRIMARY KEY, answer TEXT NOT NULL, at REAL NOT NULL);
     """
 )
 _db.commit()
@@ -970,7 +972,15 @@ def style_match(tags: dict[str, float], style: str, family: dict[str, float] | N
     return best
 
 
+_mb_lock = threading.Lock()  # one MusicBrainz request at a time, whichever thread asks (1 req/s)
+
+
 def _mb(path: str, **q) -> dict:
+    with _mb_lock:
+        return _mb_call(path, **q)
+
+
+def _mb_call(path: str, **q) -> dict:
     require_online()
     q["fmt"] = "json"
     req = urllib.request.Request(f"https://musicbrainz.org/ws/2/{path}?" + urllib.parse.urlencode(q), headers=MB_UA)
@@ -984,7 +994,8 @@ def _mb(path: str, **q) -> dict:
             time.sleep(2 + 2 * attempt)
         finally:
             time.sleep(MB_MIN_GAP)
-    return {}
+    # Still busy after three tries: say so, so a busy answer is never remembered as "MusicBrainz knows nothing".
+    raise urllib.error.URLError("musicbrainz busy")
 
 
 def _mb_tags(items: list[dict]) -> dict[str, float]:
@@ -1501,8 +1512,10 @@ def file_genre(tid: str) -> str:
 
 
 def song_tags(t: dict) -> dict[str, float]:
-    """Every tag this box keeps for a song: its artists' styles, catalog genres, its file's genre, its title."""
-    tags = track_styles(t)
+    """Every tag this box keeps for a song: the What style is this? tags (wizard-music#152: its artists' styles, its
+    Apple genre, style words beside its title or in its album), plus its file's own genre and its catalog genres.
+    Never looks anything up itself: the background lookup queue does that at MusicBrainz's pace."""
+    tags = genre_tags(t, look_up=False, known=lambda tag: bool(genre_top(tag)))[0]
     own = genre_name(file_genre(t["id"]))
     if own:  # what the owner's own file says
         tags[own] = max(tags.get(own, 0.0), 0.8)
@@ -2961,8 +2974,10 @@ def router_target() -> tuple[str, str] | None:
     return url.rstrip("/"), key
 
 
-def ask_model(system: str, prompt: str, max_tokens: int = 1800) -> dict:
-    """One isolated run of this app's curated-radio feature through the Connection Router; the JSON it answered."""
+def ask_model(system: str, prompt: str, max_tokens: int = 1800, timeout: float | None = None) -> dict:
+    """One isolated run of this app's curated-radio feature through the Connection Router; the JSON it answered.
+
+    timeout: the whole answer must be in within this many seconds (default CURATE_TIMEOUT per read)."""
     target = router_target()
     if not target:
         raise CurateUnavailable("no AI connection")
@@ -2974,9 +2989,12 @@ def ask_model(system: str, prompt: str, max_tokens: int = 1800) -> dict:
                        "max_tokens": max_tokens, "stream": True}).encode()
     req = urllib.request.Request(f"{url}/v1/models/{CURATE_FEATURE}/run", data=body, headers=headers, method="POST")
     text, done = [], False
+    end = time.monotonic() + timeout if timeout else 0.0
     try:
-        with urllib.request.urlopen(req, timeout=CURATE_TIMEOUT) as res:
+        with urllib.request.urlopen(req, timeout=timeout or CURATE_TIMEOUT) as res:
             for raw in res:
+                if end and time.monotonic() > end:
+                    raise CurateUnavailable("timeout")
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -3352,6 +3370,218 @@ def station_view(sid: str, wait: bool = False, peek: int = 10) -> dict:
     with _station_lock:
         upcoming = _take(sid, json.loads(json.dumps(state)), max(0, min(peek, 25)), persist=False, grow=False) if peek else []
     return {"station": station_card(sid, title, state), "seed": track(state["seed"]), "tracks": upcoming}
+
+
+# ---------------------------------------------------------------- What style is this? (wizard-music#152)
+# "Is this deep house? Is this synthwave? Oh, is this what they call downtempo?" One song's genre in plain words, from
+# what Music can already reach (v1: tags only, no audio analysis, nothing paid): style words in the title (uploaders
+# often write the genre there), the artists' MusicBrainz tags (artist_styles, the same 1 req/s lookup stations use;
+# related artists' tags when MusicBrainz has none) and the Apple genre the hub keeps per song. The owner's AI, through
+# the Connection Router with the curated-radio grant, turns them into the answer card; its answer is cached per song.
+# No AI, or it failed: the tags alone. No tags either: "No style info for this song yet".
+GENRE_BUDGET = float(os.environ.get("WIZARD_MUSIC_GENRE_SECONDS", "20"))   # the whole answer, AI included
+GENRE_LOOKUP = float(os.environ.get("WIZARD_MUSIC_GENRE_LOOKUP_SECONDS", "10"))  # tag lookups for a song not seen yet
+GENRE_WORD = re.compile(
+    r"house|techno|wave|step|hop|rock|pop|jazz|soul|funk|ambient|disco|trance|bass|electro|synth|metal|punk|folk|blues|"
+    r"country|r&b|rnb|reggae|dub|garage|grime|drill|trap|lo-?fi|indie|classical|soundtrack|score|downtempo|chill|"
+    r"breaks|breakbeat|jungle|idm|drone|noise|gospel|latin|salsa|samba|bossa|afro|dancehall|edm|dance|club|lounge|"
+    r"swing|bebop|grunge|emo|core\b|shoegaze|psych|exotica|new age|cumbia|k-?pop|j-?pop|city pop|opera|baroque|minimal|"
+    r"electronic|electronica|instrumental|orchestral|singer-songwriter|rap|beats", re.I)
+GENRE_SYSTEM = (
+    "You name the music genre of one song for a listener who wonders what style it is. Use the tags given (song title, "
+    "artist tags, catalog genre) as your evidence. Name the most specific widely used genre name, never an invented "
+    "one, plus at most two close neighbours or sub-styles. Reply with one JSON object only.")
+
+
+def _style_words(text: str) -> list[str]:
+    """Style names written in a title ('XXXDrug (Dark Vaporwave/Synthwave)' -> ['vaporwave', 'synthwave'])."""
+    low, found = (text or "").lower(), []
+    vocab = set(STYLE_FAMILIES) | {m for fam in STYLE_FAMILIES.values() for m in fam} | {g for g in GENRES if len(g) > 3}
+    for style in sorted(vocab, key=lambda v: (-len(v), v)):
+        if len(style) > 3 and re.search(rf"(?<![a-z]){re.escape(style)}(?![a-z])", low) and not any(style in f for f in found):
+            found.append(style)
+    return sorted(found, key=lambda v: low.find(v))
+
+
+def _genre_like(tag: str) -> bool:
+    return bool(GENRE_WORD.search(tag or "")) and len(tag) <= 40
+
+
+def genre_tags(t: dict, look_up: bool = True, late: list | None = None,
+               known=None) -> tuple[dict[str, float], list[str]]:
+    """Every style tag Music can reach for one song, merged (tag -> weight 0..1), and where they came from.
+
+    late: gets the key of each artist whose tags are still unknown after the wait (still looking, or MusicBrainz busy).
+    known: also keeps a tag it says is a genre although GENRE_WORD misses it (Your genres: 'outrun', 'mallsoft')."""
+    tags: dict[str, float] = {}
+    sources: list[str] = []
+
+    def add(tag: str, weight: float, source: str):
+        tag = re.sub(r"\s+", " ", (tag or "").strip().lower())
+        if not tag or not (_genre_like(tag) or (known and len(tag) <= 40 and known(tag))):
+            return
+        tags[tag] = round(max(tags.get(tag, 0.0), weight), 3)
+        if source not in sources:
+            sources.append(source)
+
+    names = artist_names(t.get("artist", ""))[:3]
+    tid = t.get("id") or ""
+    if look_up and ONLINE:
+        # A song nobody looked up yet: ask MusicBrainz (and Apple) now, but never wait longer than GENRE_LOOKUP.
+        jobs = [_genre_lookup("artist:" + _key(name), lambda name=name: tag_artist(name, t.get("title", "")))
+                for name in names if artist_styles(_key(name)) is None]
+        if tid and not db("SELECT 1 FROM track_info WHERE id=? AND genre IS NOT NULL", (tid,)):
+            jobs.append(_genre_lookup("apple:" + tid, lambda: save_info(tid, genre=itunes_genre(t["title"], t["artist"]))))
+        end = time.monotonic() + GENRE_LOOKUP
+        for job in jobs:
+            job.join(max(0.0, end - time.monotonic()))
+        if late is not None:
+            late.extend(_key(name) for name in names if artist_styles(_key(name)) is None)
+    title_source = "video title" if str(tid).startswith("yt:") else "song title"
+    title = t.get("title", "")
+    # A genre the uploader wrote beside the name ('(Dark Vaporwave/Synthwave)', '[Deep House]', '| Synthwave') counts
+    # fully; a style word that is the song's own name ('Trap') only a little.
+    marked = " ".join(re.findall(r"[(\[]([^()\[\]]*)[)\]]", title) + re.split(r"\s[|/]{1,2}\s", title)[1:])
+    for word in _style_words(marked):
+        add(word, 1.0, title_source)
+    for word in _style_words(title):
+        add(word, 0.35, title_source)
+    for word in _style_words(t.get("album", "")):
+        add(word, 0.8, "album title")
+    for name in names:
+        rows = db("SELECT tags, source FROM artist_styles WHERE key=?", (_key(name),))
+        if not rows:
+            continue
+        source = "related artists' tags" if rows[0][1] == "related" else "MusicBrainz artist tags"
+        for tag, w in sorted(json.loads(rows[0][0] or "{}").items(), key=lambda kv: -kv[1])[:12]:
+            add(tag, 0.9 * float(w), source)
+    genre = genre_of(tid).strip() if tid else ""
+    if genre:
+        add(genre, 0.6, "Apple Music genre")
+    return tags, sources
+
+
+_genre_lookups: dict[str, threading.Thread] = {}
+_genre_lookups_lock = threading.Lock()
+
+
+def _genre_lookup(key: str, fn) -> threading.Thread:
+    """Run one tag lookup in the background, once: a second tap while it runs waits on the same lookup."""
+    def run():
+        try:
+            fn()
+        except Exception as exc:  # a lookup that fails only leaves its tags out (and is tried again next time)
+            print("genre lookup failed", key, repr(exc), file=sys.stderr)
+        finally:
+            with _genre_lookups_lock:
+                _genre_lookups.pop(key, None)
+    with _genre_lookups_lock:
+        job = _genre_lookups.get(key)
+        if not job:
+            job = _genre_lookups[key] = threading.Thread(target=run, daemon=True)
+            job.start()
+    return job
+
+
+def _genre_key(t: dict) -> str:
+    return t["id"] if t.get("id") else "q:" + _key(t.get("artist", "")) + "|" + _key(t.get("title", ""))
+
+
+def _from_tags(genre: str, tags: dict[str, float]) -> bool:
+    """The genre came from the tags: a strong tag shares its words (deep house <- 'deep house', 'house')."""
+    want = set(re.findall(r"[a-z0-9&]+", (genre or "").lower()))
+    for tag, w in tags.items():
+        if w < 0.45:
+            continue
+        have = set(re.findall(r"[a-z0-9&]+", tag)) - {"music"}
+        if have and (have <= want or tag.replace(" ", "") in (genre or "").lower().replace(" ", "")):
+            return True
+    return False
+
+
+def _clean_list(value, limit: int) -> list[str]:
+    out = []
+    for item in value if isinstance(value, list) else []:
+        text = re.sub(r"\s+", " ", str(item or "")).strip()[:60]
+        if text and text.lower() not in (o.lower() for o in out):
+            out.append(text)
+    return out[:limit]
+
+
+def track_genre(t: dict, refresh: bool = False) -> dict:
+    """The answer card for one song: {genre, neighbours, why, meaning, basis, sources, cached, state, hint}.
+
+    t: a known track, or {title, artist} (an Identify match). state ai|tags|none; hint '' | no_ai | ai_failed."""
+    began = time.monotonic()
+    key = _genre_key(t)
+    song = {"id": t.get("id") or "", "title": t.get("title") or "", "artist": t.get("artist") or ""}
+    if not refresh:
+        rows = db("SELECT answer FROM track_genre WHERE key=?", (key,))
+        kept = json.loads(rows[0][0]) if rows else None
+        # An answer made while an artist's tags were still unknown is kept until those tags come in.
+        if kept and not any(artist_styles(k) for k in kept.pop("waiting", [])):
+            return {**kept, "cached": True, "track": song}
+    late: list = []
+    tags, sources = genre_tags(t, look_up=True, late=late)
+    ranked = sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))
+    hint = "no_ai" if not router_target() else ""
+    if not hint:
+        evidence = {"song": {"title": song["title"], "artist": song["artist"], "album": t.get("album") or ""},
+                    "tags": [{"tag": k, "weight": v} for k, v in ranked[:20]], "tag_sources": sources}
+        prompt = (
+            "What style of music is this song?\n" + json.dumps(evidence, ensure_ascii=False) + "\n\n"
+            "Answer with JSON: {\"genre\": the main genre in two to four words, capitalised like 'Deep house', "
+            "\"neighbours\": at most two close neighbours or sub-styles it leans towards, "
+            "\"why\": one line in sound words (tempo feel, drums, synth or bass character, mood), "
+            "\"meaning\": one or two sentences: what the main term means, and how it differs from the nearest "
+            "neighbour a listener might confuse it with (deep house vs tech house, synthwave vs darksynth vs vaporwave, "
+            "downtempo vs chillout)}. With no or weak tags, give your best guess from the artist and title.")
+        try:
+            got = ask_model(GENRE_SYSTEM, prompt, 700, timeout=max(8.0, GENRE_BUDGET - (time.monotonic() - began)))
+            genre = re.sub(r"\s+", " ", str(got.get("genre") or "")).strip()[:60]
+            if not genre:
+                raise CurateUnavailable("no genre")
+            answer = {"genre": genre[:1].upper() + genre[1:],
+                      "neighbours": [n for n in _clean_list(got.get("neighbours"), 2) if n.lower() != genre.lower()],
+                      "why": re.sub(r"\s+", " ", str(got.get("why") or "")).strip()[:300],
+                      "meaning": re.sub(r"\s+", " ", str(got.get("meaning") or "")).strip()[:600],
+                      "basis": "tags" if _from_tags(genre, tags) else "ai_guess",
+                      "sources": sources, "state": "ai", "hint": ""}
+            db("INSERT OR REPLACE INTO track_genre(key,answer,at) VALUES(?,?,?)", (key, json.dumps({**answer, "waiting": late}), time.time()))
+            return {**answer, "cached": False, "track": song}
+        except CurateUnavailable as exc:
+            print("genre answer failed", key, str(exc), file=sys.stderr)
+            hint = "ai_failed"
+    if not ranked:
+        return {"genre": "", "neighbours": [], "why": "", "meaning": "", "basis": "tags", "sources": [],
+                "cached": False, "state": "none", "hint": hint, "track": song}
+    names = [k for k, _ in ranked]
+    top = names[0]
+    neighbours = [n for n in names[1:] if n not in top and top not in n][:2]
+    return {"genre": top[:1].upper() + top[1:], "neighbours": neighbours, "why": "", "meaning": "", "basis": "tags",
+            "sources": sources, "cached": False, "state": "tags", "hint": hint, "track": song}
+
+
+def genre_for(qs: dict) -> dict:
+    """GET /api/genre: ?id=<track id> | ?title=&artist= (an Identify match) | ?q=<words> (first search hit)."""
+    one = lambda k: str((qs.get(k) or [""])[0])[:200].strip()
+    refresh = one("refresh") == "1"
+    if one("id"):
+        t = track(one("id"))
+        if not t:
+            raise LookupError("unknown track")
+    elif one("title"):
+        t = {"title": one("title"), "artist": one("artist"), "album": ""}
+        found = library_match(t["title"], t["artist"]) if t["artist"] else None
+        t = (track(found) or t) if found else t
+    elif one("q"):
+        hits = search(one("q"))
+        if not hits:
+            raise LookupError("nothing matched that")
+        t = track(hits[0]["id"]) or hits[0]
+    else:
+        raise ValueError("give id, title or q")
+    return track_genre(t, refresh)
 
 
 def record_play(tid: str, action: str, event_id: str = "") -> bool:
@@ -3925,6 +4155,11 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200 if "error" not in result or path.endswith("/status") else 409 if result["state"] in ("signed_out", "needs_attention") else 503, result)
+            if path == "/api/genre":  # What style is this? (wizard-music#152)
+                try:
+                    return self._json(200, genre_for(qs))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
             if path == "/api/search":
                 q = (qs.get("q") or [""])[0][:200]
                 return self._json(200, {"tracks": search(q) if q.strip() else []})
