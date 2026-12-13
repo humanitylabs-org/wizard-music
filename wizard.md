@@ -37,7 +37,7 @@ voice_routes:
     open: "?view=identify&listen=1"
     rest_param: q
 needs: []
-uses: [music-source]
+uses: [music-source, web-search]
 # More like this stations (wizard-music#90, on for everyone): the one AI need, reached through the
 # Connection Router (wizard-os spec/CONNECTION_ROUTER.md). Optional: without it a station is plain radio.
 requires:

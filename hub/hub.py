@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # identify.py lives beside the hub, however it is loaded
 import identify  # noqa: E402
 import navidrome  # noqa: E402  (wizard-music#92: Navidrome as the library backend)
+import genre_dive  # noqa: E402  (wizard-music#153: the deeper dive on the style answer)
 import tempo  # noqa: E402  (wizard-music#125: a song's tempo from its audio)
 
 HOST = os.environ.get("WIZARD_MUSIC_HUB_HOST", "127.0.0.1")
@@ -199,6 +200,7 @@ def db(sql: str, args: tuple = (), many: bool = False):
 
 
 navidrome.setup(sys.modules[__name__])
+genre_dive.setup(sys.modules[__name__])
 
 
 # ---------------------------------------------------------------- Saved URL playlists / long mixes
