@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { identifyControl, identifyJson, IDENTIFY_TARGET_SECONDS, IDENTIFY_LIMIT_SECONDS, type Candidate, type Hunt } from './identify'
+import { StyleButton } from './StyleCard'
 import './identify.css'
 
 declare global { interface Window { WzSheet: { open(dialog: HTMLDialogElement): void; close(dialog: HTMLDialogElement): void } } }
@@ -177,6 +178,7 @@ export function IdentifyView({ notify }: { notify(message: string): void }) {
               <button type="button" className="identify-pill" disabled={!!pending} onClick={() => { void act('play-' + c.id, () => identifyControl.play(c)) }}>{pending === 'play-' + c.id ? 'Finding full song…' : <><PlayMark />Play</>}</button>
               <button type="button" className="identify-quiet" disabled={!!pending} onClick={() => { void act('reject-' + c.id, () => identifyControl.verdict(c, 'rejected')) }}>Not it</button>
               <button type="button" className="identify-quiet" disabled={!!pending} onClick={() => { void act('download-' + c.id, async () => { await identifyJson(`candidates/${c.id}/download`, {}); notify('Downloaded to your library') }) }}>{pending === 'download-' + c.id ? 'Downloading…' : 'Download to library'}</button>
+              {c.verdict !== 'rejected' && <StyleButton song={{ title: c.title, artist: c.artist }} notify={notify} className="identify-quiet" />}
             </div>{c.compare_url && <details><summary>Compare 30-second preview</summary><Clip src={c.compare_url} /></details>}
           </article>)}</>}
           <details className="identify-more" open={!waiting && !candidates.length}><summary>Not listed? Search or add it</summary>
