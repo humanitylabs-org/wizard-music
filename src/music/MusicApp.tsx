@@ -55,7 +55,7 @@ function sendFeedback(trackId: string, action: FeedbackAction): Promise<Feedback
     if (action === 'like' || action === 'unlike' || action === 'dislike' || result.drop?.length) {
       engineIfStarted()?.removeUpcoming?.(result.drop ?? [])
     }
-    if (action === 'like' || action === 'unlike' || action === 'dislike') window.dispatchEvent(new Event(LIKES_CHANGED)) // Your genres (#154)
+    if (action === 'like' || action === 'unlike' || action === 'dislike') window.dispatchEvent(new Event(LIKES_CHANGED)) // Your genres (wizard-music#154)
     return result
   })
 }
