@@ -1380,8 +1380,11 @@ def queue_styles_for(tid: str, front: bool = False):
 
 
 def backfill_styles():
-    for t, _ in your_tracks():
-        queue_styles_for(t["id"])
+    ids = [t["id"] for t, _ in your_tracks()]
+    seen = set(ids)
+    ids += [t["id"] for t in liked_all() if t["id"] not in seen]  # every liked song, for Your genres (#154)
+    for tid in ids:
+        queue_styles_for(tid)
 
 
 def _style_loop():
@@ -1495,8 +1498,9 @@ def song_tags(t: dict) -> dict[str, float]:
     return tags
 
 
-def auto_genres(t: dict) -> list[tuple[str, str]]:
-    """[(top genre, sub-style or '')], strongest first, at most GENRE_MAX."""
+def auto_genres(t: dict, skip: set[str] = frozenset()) -> list[tuple[str, str]]:
+    """[(top genre, sub-style or '')], strongest first, at most GENRE_MAX; `skip` = genres the owner said it is not
+    (left out before a wider genre steps aside, so "Not deep house" leaves a deep house song under House)."""
     best: dict[str, tuple[float, str, float]] = {}  # top -> (score, best sub-style, its weight)
     for tag, w in song_tags(t).items():
         if w < GENRE_TAG_AT:
@@ -1510,7 +1514,7 @@ def auto_genres(t: dict) -> list[tuple[str, str]]:
             sub, sub_w = name, w
         best[top] = (max(score, w), sub, sub_w)
     order = list(GENRE_TOPS)
-    ranked = sorted(best, key=lambda g: (-best[g][0], order.index(g) if g in order else 99))
+    ranked = sorted((g for g in best if g not in skip), key=lambda g: (-best[g][0], order.index(g) if g in order else 99))
     ranked = [g for g in ranked if not (GENRE_UMBRELLA.get(g, set()) & set(ranked))]
     return [(g, best[g][1]) for g in ranked[:GENRE_MAX]]
 
@@ -1524,8 +1528,9 @@ def genre_fixes() -> dict[str, list[tuple[str, str, str]]]:
 
 def song_genres(t: dict, fixes: list[tuple[str, str, str]] | None = None) -> list[tuple[str, str]]:
     """A liked song's genres: the auto tags, then the owner's fixes ("Not deep house", "Add genre: jazz") on top."""
-    genres = auto_genres(t)
-    for genre, sub, how in fixes if fixes is not None else genre_fixes().get(t["id"], []):
+    fixes = fixes if fixes is not None else genre_fixes().get(t["id"], [])
+    genres = auto_genres(t, {genre for genre, _, how in fixes if how == "not"})
+    for genre, sub, how in fixes:
         genres = [g for g in genres if g[0] != genre]
         if how == "add":
             genres.append((genre, sub))
@@ -1616,6 +1621,9 @@ def liked_by_genre(name: str, sub: str = "") -> dict:
         want = genre_top(want) or want
     want_sub = genre_name(sub) if sub else ""
     chip = next((c for c in chips if c["genre"] == want), None)
+    other = next((c for c in chips if c["genre"] == "other"), None)
+    if not chip and other and any(s["genre"] == want for s in other["subs"]):
+        chip, want, want_sub = other, "other", want  # a smaller genre folded into "Other genres" is still found by name
     if not chip:
         raise LookupError("no liked songs in that genre")
     out = []

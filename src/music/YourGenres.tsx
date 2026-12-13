@@ -32,7 +32,11 @@ export const genreApi = {
   fix: (id: string, genre: string, how: 'not' | 'add') => genreJson<{ id: string; genres: string[] }>(BASE + 'api/liked/genre-fix', { id, genre, how }),
 }
 
-/** Load now, then again every GENRE_REFRESH_MS while the page is visible. */
+function musicInView(): boolean {
+  try { const view = (window as { WizardApp?: { view?: { isVisible?: () => boolean } } }).WizardApp?.view; return typeof view?.isVisible === 'function' ? view.isVisible() !== false : true } catch { return true }
+}
+
+/** Load now, then again every GENRE_REFRESH_MS while Music is in view. */
 function usePolled<T>(load: () => Promise<T>): { value: T | null; error: string; reload(): void } {
   const [value, setValue] = useState<T | null>(null)
   const [error, setError] = useState('')
@@ -45,8 +49,8 @@ function usePolled<T>(load: () => Promise<T>): { value: T | null; error: string;
   useEffect(() => {
     setValue(null)
     reload()
-    // Not gated on visibility: hosted frames can report hidden while showing, and a phone throttles hidden timers anyway.
-    const timer = window.setInterval(reload, GENRE_REFRESH_MS)
+    // Asks only while Music is in view (the shell's WizardApp.view; document.hidden is unreliable in hosted frames).
+    const timer = window.setInterval(() => { if (musicInView()) reload() }, GENRE_REFRESH_MS)
     window.addEventListener(LIKES_CHANGED, reload)
     return () => { window.clearInterval(timer); window.removeEventListener(LIKES_CHANGED, reload); ++seq.current }
   }, [reload])

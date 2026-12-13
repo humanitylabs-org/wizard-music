@@ -106,6 +106,7 @@ def test_manual_fix_wins_and_survives_retag_and_restart(hub, tmp_path):
     ids = library(hub)
     hub.set_genre_fix(ids['velvet'], 'deep house', 'not')
     assert ids['velvet'] not in {t['id'] for t in hub.liked_by_genre('deep house')['tracks']}
+    assert ids['velvet'] in {t['id'] for t in hub.liked_by_genre('house')['tracks']}  # the wider genre comes back
     hub.set_genre_fix(ids['velvet'], 'Downtempo', 'add')
     hub.set_genre_fix(ids['demo'], 'outrun', 'add')  # a sub-style lands in its family, with the sub kept
     assert ids['velvet'] in {t['id'] for t in hub.liked_by_genre('downtempo')['tracks']}
@@ -138,6 +139,8 @@ def test_many_genres_fold_into_other(hub):
     assert len(got) == hub.GENRE_CHIPS and got[-1]['genre'] == 'other'
     assert [s['genre'] for s in got[-1]['subs']] == tops[11:]
     assert hub.liked_by_genre('other', tops[12])['count'] == 3
+    folded = hub.liked_by_genre(tops[12])  # found by its own name too (MCP, open links)
+    assert folded['genre'] == 'other' and folded['sub'] == tops[12] and folded['count'] == 3
     add(hub, 9999, 'No tags', 'Nobody Known')  # Untagged takes one of the 12 chips too
     hub._liked_genres_cache['at'] = 0.0
     got = hub.liked_genres()['genres']
@@ -229,8 +232,11 @@ def test_backfill_keeps_musicbrainz_at_one_request_per_second(hub, monkeypatch):
         return Answer(json.dumps({'recordings': [], 'artists': []}).encode())
     monkeypatch.setattr(hub, 'online_urlopen', urlopen)
     monkeypatch.setattr(hub.time, 'sleep', lambda s: events.append(('sleep', s)))
+    add(hub, 9, 'Skipped a lot', 'Bonobo')
+    for k in range(8):
+        hub.db('INSERT INTO plays VALUES(?,?,?)', ('yt:song0000009', 50 + k, 'skipped'))
     hub.backfill_styles()
-    assert {name for name, _ in hub._style_q} == {'Kavinsky', 'Lane 8', 'Miles Davis'}
+    assert {name for name, _ in hub._style_q} == {'Kavinsky', 'Lane 8', 'Miles Davis', 'Bonobo'}  # every like
     while hub._style_q:  # the one lookup worker, run inline
         hub.tag_artist(*hub._style_q.popleft())
     calls = [i for i, e in enumerate(events) if e[0] == 'call']
