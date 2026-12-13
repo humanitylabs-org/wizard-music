@@ -3176,7 +3176,7 @@ def genre_tags(t: dict, look_up: bool = True, late: list | None = None) -> tuple
     title = t.get("title", "")
     # A genre the uploader wrote beside the name ('(Dark Vaporwave/Synthwave)', '[Deep House]', '| Synthwave') counts
     # fully; a style word that is the song's own name ('Trap') only a little.
-    marked = " ".join(re.findall(r"[(\[]([^)\]]*)[)\]]", title) + re.split(r"\s[|/]{1,2}\s", title)[1:])
+    marked = " ".join(re.findall(r"[(\[]([^()\[\]]*)[)\]]", title) + re.split(r"\s[|/]{1,2}\s", title)[1:])
     for word in _style_words(marked):
         add(word, 1.0, title_source)
     for word in _style_words(title):
