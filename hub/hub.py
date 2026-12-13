@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # identify.py lives beside the hub, however it is loaded
 import identify  # noqa: E402
 import navidrome  # noqa: E402  (wizard-music#92: Navidrome as the library backend)
+import genre_dive  # noqa: E402  (wizard-music#153: the deeper dive on the style answer)
 import tempo  # noqa: E402  (wizard-music#125: a song's tempo from its audio)
 
 HOST = os.environ.get("WIZARD_MUSIC_HUB_HOST", "127.0.0.1")
@@ -199,6 +200,7 @@ def db(sql: str, args: tuple = (), many: bool = False):
 
 
 navidrome.setup(sys.modules[__name__])
+genre_dive.setup(sys.modules[__name__])
 
 
 # ---------------------------------------------------------------- Saved URL playlists / long mixes
@@ -3299,8 +3301,26 @@ def track_genre(t: dict, refresh: bool = False) -> dict:
 
 def genre_for(qs: dict) -> dict:
     """GET /api/genre: ?id=<track id> | ?title=&artist= (an Identify match) | ?q=<words> (first search hit)."""
+    return track_genre(genre_song(qs), str((qs.get("refresh") or [""])[0]) == "1")
+
+
+def genre_deep_for(qs: dict) -> dict:
+    """GET /api/genre/deep (wizard-music#153): the deeper dive for the same song; ?peek=1 never searches, ?refresh=1 asks again.
+
+    The fast answer is the yardstick the dive compares with ('Tags say synthwave; listeners mostly call it darksynth')."""
+    one = lambda k: str((qs.get(k) or [""])[0]).strip()
+    t = genre_song(qs)
+    song = {**t, "id": _genre_key(t)}
+    if one("peek") == "1":
+        return {**genre_dive.dive(song, peek=True), "track": {k: t.get(k) or "" for k in ("id", "title", "artist")}}
+    fast = track_genre(t)
+    return {**genre_dive.dive(song, fast.get("genre") or "", refresh=one("refresh") == "1"),
+            "track": {k: t.get(k) or "" for k in ("id", "title", "artist")}}
+
+
+def genre_song(qs: dict) -> dict:
+    """The song a genre question is about: ?id=<track id> | ?title=&artist= | ?q=<words> (first search hit)."""
     one = lambda k: str((qs.get(k) or [""])[0])[:200].strip()
-    refresh = one("refresh") == "1"
     if one("id"):
         t = track(one("id"))
         if not t:
@@ -3316,7 +3336,7 @@ def genre_for(qs: dict) -> dict:
         t = track(hits[0]["id"]) or hits[0]
     else:
         raise ValueError("give id, title or q")
-    return track_genre(t, refresh)
+    return t
 
 
 def record_play(tid: str, action: str, event_id: str = "") -> bool:
@@ -3883,6 +3903,11 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200 if "error" not in result or path.endswith("/status") else 409 if result["state"] in ("signed_out", "needs_attention") else 503, result)
+            if path == "/api/genre/deep":  # Deeper dive on the style answer (wizard-music#153)
+                try:
+                    return self._json(200, genre_deep_for(qs))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
             if path == "/api/genre":  # What style is this? (wizard-music#152)
                 try:
                     return self._json(200, genre_for(qs))

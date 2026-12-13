@@ -47,10 +47,11 @@ export function curateRequest(a){
  return {curate:true,...(a.track_id?{trackId:a.track_id}:{query:a.query.trim()}),...(a.note?{note:a.note}:{})}
 }
 // What style is this? (wizard-music#152, on for everyone): one song's genre in plain words, read-only.
-const genreTool={name:'track_genre',description:'Read-only: what style of music one song is ("is this deep house?"). Give track_id (from music_search or music_home) or query ("Zane Alexander XXXDrug"). Returns {genre, neighbours[], why, meaning, basis: tags|ai_guess, sources[], cached} from the song\'s title, artist tags and catalog genre, written by the owner\'s AI through the Connection Router (answers are kept per song). state tags means no AI answered (genre from tags alone), state none means Music has no style info for it yet.',inputSchema:{type:'object',properties:{track_id:SONG_ID,query:{type:'string',minLength:1,maxLength:200}},additionalProperties:false}}
+const genreTool={name:'track_genre',description:'Read-only: what style of music one song is ("is this deep house?"). Give track_id (from music_search or music_home) or query ("Zane Alexander XXXDrug"). Returns {genre, neighbours[], why, meaning, basis: tags|ai_guess, sources[], cached} from the song\'s title, artist tags and catalog genre, written by the owner\'s AI through the Connection Router (answers are kept per song). state tags means no AI answered (genre from tags alone), state none means Music has no style info for it yet. deep: true (wizard-music#153) also searches the web through the Search app for how listeners describe it (up to about 45 s, kept per song) and adds deep_state (ok|none|unavailable|error), deep_genre, note, discussion[] and sources[{title,url}] (cited pages; the tag sources move to tag_sources).',inputSchema:{type:'object',properties:{track_id:SONG_ID,query:{type:'string',minLength:1,maxLength:200},deep:{type:'boolean'}},additionalProperties:false}}
 /** The hub query for track_genre, or null when the arguments are invalid. */
 export function genreRequest(a){
- if(!a||typeof a!=='object'||Array.isArray(a)||Object.keys(a).some(k=>!['track_id','query'].includes(k))) return null
+ if(!a||typeof a!=='object'||Array.isArray(a)||Object.keys(a).some(k=>!['track_id','query','deep'].includes(k))) return null
+ if(a.deep!==undefined&&typeof a.deep!=='boolean') return null
  if(a.track_id!==undefined&&(typeof a.track_id!=='string'||!SONG_ID_RE.test(a.track_id))) return null
  if(a.query!==undefined&&(typeof a.query!=='string'||!a.query.trim()||a.query.length>200)) return null
  if(!a.track_id===!a.query) return null   // exactly one of track_id or query
@@ -92,6 +93,15 @@ export async function handleMcp(req,res,send,port) {
    const r=await fetch(`http://127.0.0.1:${port}/wizard-music/api/genre?${query}`,{signal:AbortSignal.timeout(60000)}), got=await r.json().catch(()=>({}))
    if(!r.ok){answer({content:[{type:'text',text:JSON.stringify(got)}],isError:true});return}
    const {genre,neighbours,why,meaning,basis,sources,cached,state,track}=got
+   if(a.deep===true){
+    // The deeper dive (wizard-music#153) for the song the fast answer resolved, same id, so both are kept together.
+    const same=track?.id?new URLSearchParams({id:track.id}):new URLSearchParams({title:track?.title||'',artist:track?.artist||''})
+    const d=await fetch(`http://127.0.0.1:${port}/wizard-music/api/genre/deep?${same}`,{signal:AbortSignal.timeout(90000)}), dive=await d.json().catch(()=>({}))
+    if(!d.ok){answer({content:[{type:'text',text:JSON.stringify(dive)}],isError:true});return}
+    answer({content:[{type:'text',text:JSON.stringify({genre,neighbours,why,meaning,basis,tag_sources:sources,cached,state,track,
+     deep_state:dive.state,deep_genre:dive.genre||'',note:dive.note||'',discussion:dive.discussion||[],sources:dive.sources||[],message:dive.message||'',deep_cached:!!dive.cached})}]})
+    return
+   }
    answer({content:[{type:'text',text:JSON.stringify({genre,neighbours,why,meaning,basis,sources,cached,state,track})}]})
   }catch{answer({content:[{type:'text',text:'Music backend unavailable'}],isError:true})}
   return
