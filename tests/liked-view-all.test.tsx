@@ -35,6 +35,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.includes('/api/view/switches')) return ok({ switches: [] })
     if (url.includes('/api/home')) return ok(HOME)
+    if (url.includes('/api/liked/genres')) return ok({ total: 0, tagged: 0, untagged: 0, pending: 0, genres: [] })
     if (url.includes('/api/liked')) { likedCalls++; return ok({ tracks: ALL }) }
     return ok({})
   }))

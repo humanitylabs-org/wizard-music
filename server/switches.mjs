@@ -13,9 +13,6 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const SWITCHES = [
-  // Off by default like every new feature (wizard-os AGENTS.md, Miguel 10 Nov 2026): the owner's yes on the Tracker's
-  // Final approval card turns it on for everyone (switch-default), which is how "ship it on for everyone" happens.
-  { id: 'liked-genres', name: 'Your genres', description: 'Liked songs are tagged with their genres, and Liked shows a Your genres row: tap a genre to see and play just those liked songs.', default: false, issues: ['humanitylabs-org/wizard-music#154'] },
 ]
 const CONTRACT = 'wizard.app-switches/1'
 const ROUTE = /^(?:\/[a-z0-9][a-z0-9-]{0,62})?\/api\/switches\/?$/

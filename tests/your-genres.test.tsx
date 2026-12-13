@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
-// wizard-music#154: Your genres. Liked songs grouped by genre (switch liked-genres, off by default): a chip row in
-// Liked (Home and View all), a genre page with Play all / Shuffle and sub-style chips, a per-song genre fix, Back
-// genre page -> chip row -> Home, and MCP liked_genres / liked_by_genre. With the switch off nothing changes.
+// wizard-music#154: Your genres, on for everyone. Liked songs grouped by genre: a chip row in Liked (Home and View
+// all), a genre page with Play all / Shuffle and sub-style chips, a per-song genre fix, Back genre page -> chip row
+// -> Home, and MCP liked_genres / liked_by_genre.
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MusicApp } from '../src/music/MusicApp'
 import { installMusicBack } from '../src/music/back'
-import { SWITCHES } from '../server/switches.mjs'
 import { musicRoute } from '../server/music.mjs'
 import { likedGenreRequest as genreRequest, handleMcp } from '../server/mcp.mjs'
-import { readFileSync } from 'node:fs'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const flush = async () => { for (let n = 0; n < 30; n++) await Promise.resolve() }
@@ -28,7 +26,7 @@ const page = (sub: string) => ({ genre: 'synthwave', label: 'Synthwave', sub, su
 
 type Handler = { canGoBack: () => boolean; back: () => boolean }
 let handlers: Handler[], isRoot: (() => boolean) | null, root: Root | null, host: HTMLDivElement | null
-let uninstall: (() => void) | null, switchOn: boolean, calls: { url: string; body?: string }[], loaded: unknown[]
+let uninstall: (() => void) | null, calls: { url: string; body?: string }[], loaded: unknown[]
 const wizardBack = {
   register(h: Handler) { handlers.push(h); return () => { handlers = handlers.filter((x) => x !== h) } },
   useHistory({ isRoot: fn }: { isRoot: () => boolean }) { isRoot = fn; const h = { canGoBack: () => false, back: () => false }; handlers.push(h); return () => { handlers = handlers.filter((x) => x !== h) } },
@@ -36,13 +34,13 @@ const wizardBack = {
 const shellBack = () => { for (let i = handlers.length - 1; i >= 0; i--) { const h = handlers[i]; if (h.canGoBack()) return h.back() } return false }
 
 beforeEach(() => {
-  handlers = []; isRoot = null; uninstall = null; switchOn = false; calls = []; loaded = []
+  handlers = []; isRoot = null; uninstall = null; calls = []; loaded = []
   history.replaceState({ wizardMusic: 'root' }, '')
   localStorage.clear()
   vi.stubGlobal('WizardApp', { back: wizardBack, view: { isVisible: () => true } })
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, body: init?.body as string | undefined })
-    if (url.includes('/api/view/switches')) return ok({ switches: [{ id: 'liked-genres', on: switchOn }] })
+    if (url.includes('/api/view/switches')) return ok({ switches: [] })
     if (url.includes('/api/home')) return ok(HOME)
     if (url.includes('/api/liked/genres')) return ok(GENRES)
     if (url.includes('/api/liked/genre-fix')) return ok({ id: 'yt:t0', genres: ['Deep house'] })
@@ -69,39 +67,24 @@ async function mountMusic() {
 const chipsIn = (el: Element | null) => [...(el?.querySelectorAll('[aria-label="Your genres"] button') ?? [])].map((b) => b.textContent)
 const click = async (el: Element | undefined | null) => { await act(async () => { (el as HTMLElement).click(); await flush() }); await act(async () => { await flush() }) }
 
-describe('Your genres (wizard-music#154)', () => {
-  it('ships behind one off-by-default app switch linked to the issue; routes and tools only answer when on', async () => {
-    const sw = SWITCHES.find((x) => x.id === 'liked-genres')!
-    expect(sw.default).toBe(false)
-    expect(sw.issues).toEqual(['humanitylabs-org/wizard-music#154'])
+describe('Your genres (wizard-music#154), on for everyone', () => {
+  it('routes and MCP tools always answer; no switch gates them', async () => {
     expect(musicRoute('GET', '/api/liked/genres')).toBe('api')
     expect(musicRoute('GET', '/api/liked/genre')).toBe('api')
     expect(musicRoute('POST', '/api/liked/genre-fix')).toBe('api')
-    expect(readFileSync('server/index.mjs', 'utf8')).toMatch(/liked\\\/\(genres\|genre\|genre-fix\).*switchOn\('liked-genres'\)/)
     expect(genreRequest('liked_genres', {})).toBe('/wizard-music/api/liked/genres')
     expect(genreRequest('liked_by_genre', { genre: 'deep house' })).toBe('/wizard-music/api/liked/genre?name=deep+house')
     expect(genreRequest('liked_by_genre', { genre: 'synthwave', sub: 'darksynth' })).toBe('/wizard-music/api/liked/genre?name=synthwave&sub=darksynth')
     expect(genreRequest('liked_by_genre', {})).toBeNull()
     expect(genreRequest('liked_genres', { x: 1 })).toBeNull()
-    const list = async (likedGenres: boolean) => {
-      let sent: { result?: { tools: { name: string }[] } } = {}
-      const req = (async function* () { yield Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) })() as unknown as { method: string; headers: Record<string, string> }
-      Object.assign(req, { method: 'POST', headers: { 'content-type': 'application/json' } })
-      await handleMcp(req, {}, (_res: unknown, _status: number, body: typeof sent) => { sent = body }, 1, { likedGenres })
-      return sent.result!.tools.map((t) => t.name)
-    }
-    expect(await list(false)).not.toContain('liked_genres')
-    expect(await list(true)).toEqual(expect.arrayContaining(['liked_genres', 'liked_by_genre', 'playlist_list']))
+    let sent: { result?: { tools: { name: string }[] } } = {}
+    const req = (async function* () { yield Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) })() as unknown as { method: string; headers: Record<string, string> }
+    Object.assign(req, { method: 'POST', headers: { 'content-type': 'application/json' } })
+    await handleMcp(req, {}, (_res: unknown, _status: number, body: typeof sent) => { sent = body }, 1)
+    expect(sent.result!.tools.map((t) => t.name)).toEqual(expect.arrayContaining(['liked_genres', 'liked_by_genre', 'playlist_list']))
   })
 
-  it('switch off: no chip row and no genre request', async () => {
-    const view = await mountMusic()
-    expect(view.querySelector('[aria-label="Your genres"]')).toBeNull()
-    expect(calls.some((c) => c.url.includes('/api/liked/genre'))).toBe(false)
-  })
-
-  it('switch on: chips in Liked on Home (biggest first, Untagged last), a genre page with Play all, Shuffle and sub chips; Back goes chip row then Home', async () => {
-    switchOn = true
+  it('chips in Liked on Home (biggest first, Untagged last), a genre page with Play all, Shuffle and sub chips; Back goes chip row then Home', async () => {
     const view = await mountMusic()
     expect(chipsIn(view.querySelector('section[aria-label="Liked songs"]'))).toEqual(['Synthwave7', 'Deep house4', 'Untagged1'])
     expect(view.querySelector('[aria-label="Your genres"] h4')!.textContent).toBe('Your genres')
@@ -130,7 +113,6 @@ describe('Your genres (wizard-music#154)', () => {
   })
 
   it('a song menu offers Not <genre> and Add genre…, and the fix is sent to the hub', async () => {
-    switchOn = true
     const view = await mountMusic()
     await click(view.querySelector('section[aria-label="Liked songs"] [aria-label="Your genres"] button'))
     await click(view.querySelector('button[aria-label="Genres of Song 0"]'))
@@ -143,7 +125,6 @@ describe('Your genres (wizard-music#154)', () => {
   })
 
   it('a long press on a song (touch, for iOS) opens its menu and the tap that ends it does not play', async () => {
-    switchOn = true
     const view = await mountMusic()
     await click(view.querySelector('section[aria-label="Liked songs"] [aria-label="Your genres"] button'))
     const row = view.querySelector('.music-genre-row')!
@@ -162,7 +143,6 @@ describe('Your genres (wizard-music#154)', () => {
   })
 
   it('the agent open link ?liked-genre= opens that genre', async () => {
-    switchOn = true
     history.replaceState({ wizardMusic: 'root' }, '', '?liked-genre=synthwave')
     const view = await mountMusic()
     expect(view.querySelector('section[aria-label="Synthwave, liked songs"]')).not.toBeNull()
