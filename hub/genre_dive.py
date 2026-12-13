@@ -21,8 +21,8 @@ from pathlib import Path
 SEARCH_SLOT = "slot:web-search"
 CAP = float(os.environ.get("WIZARD_MUSIC_DIVE_SECONDS", "45"))      # the whole dive, searches and AI together
 SEARCH_CAP = float(os.environ.get("WIZARD_MUSIC_DIVE_SEARCH_SECONDS", "15"))
-CONNECT_URL = "/wizard-os-home/?open=wizard-connection-router"
-SEARCH_URL = "/wizard-os-home/?open=wizard-search"
+CONNECT_URL = "/wizard-connection-router/"   # the same page the fast answer links to
+SEARCH_URL = "/wizard-search/"
 LOOKING = "Looking for discussions about this track…"
 NOTHING = "No discussions found for this song"
 MAX_POINTS = 4
@@ -143,9 +143,10 @@ def prompt(t: dict, tag_genre: str, rows: list[dict]) -> str:
 def _note(tag_genre: str, genre: str) -> str:
     if not tag_genre or not genre:
         return ""
-    if tag_genre.strip().lower() == genre.strip().lower():
-        return f"Listeners agree with the tags: {genre}."
-    return f"Tags say {tag_genre}; listeners mostly call it {genre}."
+    tag, heard = tag_genre.strip().lower(), genre.strip().lower()
+    if tag == heard:
+        return f"Listeners agree with the tags: {heard}."
+    return f"Tags say {tag}; listeners mostly call it {heard}."
 
 
 def run(t: dict, tag_genre: str, deadline: float) -> dict:

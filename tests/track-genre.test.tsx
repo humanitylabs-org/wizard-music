@@ -98,6 +98,6 @@ describe('the answer card', () => {
     const { sheet, asked } = await open(() => answer({ state: 'none', hint: 'no_ai', genre: '', neighbours: [], sources: [] }))
     expect(sheet().textContent).toContain('No style info for this song yet.')
     await act(async () => { sheet().querySelector<HTMLButtonElement>('.music-style-retry')!.click(); await flush() })
-    expect(asked[1]).toMatch(/refresh=1/)
+    expect(asked.filter((u) => u.includes('api/genre?')).at(-1)).toMatch(/refresh=1/)  // the deeper dive's own peek (#153) asks too
   })
 })

@@ -171,3 +171,16 @@ def test_online_sources_off_never_searches(hub, fake, monkeypatch, tmp_path):
     out = hub.genre_dive.dive(song(), 'synthwave')
     assert out['state'] == 'unavailable' and out['connect']['what'] == 'online' and 'Online sources' in out['message']
     assert fake.searches == []
+
+
+def test_page_route_resolves_the_song_and_compares_with_the_fast_answer(hub, fake, monkeypatch, tmp_path):
+    connect(monkeypatch, tmp_path, fake)
+    hub.db('INSERT INTO tracks VALUES(?,?,?,?,?,?,?,?,?)', (ZANE[0], ZANE[1], ZANE[2], '', 300000, '', 'youtube', '', 0))
+    monkeypatch.setattr(hub, 'track_genre', lambda t, refresh=False: {'genre': 'Synthwave', 'state': 'ai'})
+    peek = hub.genre_deep_for({'id': [ZANE[0]], 'peek': ['1']})
+    assert peek['state'] == 'ready' and fake.searches == []
+    out = hub.genre_deep_for({'id': [ZANE[0]]})
+    assert out['note'] == 'Tags say synthwave; listeners mostly call it darksynth.' and out['track']['id'] == ZANE[0]
+    # An Identify match (title and artist, no id) is kept under the fast answer's own key
+    match = hub.genre_deep_for({'title': ['Other Song'], 'artist': ['Zane Alexander']})
+    assert match['state'] == 'ok' and hub.genre_dive.cached('q:' + hub._key('Zane Alexander') + '|' + hub._key('Other Song'))

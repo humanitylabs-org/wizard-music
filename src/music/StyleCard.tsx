@@ -9,6 +9,12 @@ export type StyleAnswer = {
   genre: string; neighbours: string[]; why: string; meaning: string; basis: 'tags' | 'ai_guess'; sources: string[]
   cached: boolean; state: 'ai' | 'tags' | 'none'; hint: '' | 'no_ai' | 'ai_failed'; track: { id: string; title: string; artist: string }
 }
+/** Deeper dive (wizard-music#153): what listeners call the song, read from web discussions the Search app found. */
+export type DeepAnswer = {
+  state: 'ok' | 'none' | 'ready' | 'unavailable' | 'error'; message: string; cached?: boolean
+  genre?: string; tagGenre?: string; differs?: boolean; note?: string; discussion?: string[]; sources?: { title: string; url: string }[]
+  connect?: { what: 'search' | 'ai' | 'online'; label: string; url: string } | null
+}
 /** The song asked about: a Music track (id), or an Identify match (title and artist). */
 export type StyleSong = { id?: string; title: string; artist: string }
 
@@ -73,8 +79,47 @@ export function StyleSheet({ song, onClose, notify }: { song: StyleSong; onClose
         {retry}
       </div>
     </div>}
+    {!busy && !error && answer && <DeepDive song={song} />}
   </Sheet>
 }
+
+const LOOKING = 'Looking for discussions about this track…'
+const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url } }
+
+/** Deeper dive (wizard-music#153): only on request; the result goes under the fast answer, never over it. */
+export function DeepDive({ song }: { song: StyleSong }) {
+  const [deep, setDeep] = useState<DeepAnswer | null>(null)
+  const [busy, setBusy] = useState(false)
+  const asked = useRef(0)
+  const ask = (mode: 'peek' | 'run' | 'refresh') => {
+    const seq = ++asked.current
+    if (mode !== 'peek') setBusy(true)
+    musicApi.genreDeep(song, mode)
+      .then((got) => { if (seq === asked.current) setDeep(got) })
+      .catch((e: Error) => { if (seq === asked.current) setDeep({ state: 'error', message: e.message || "The deeper dive didn't finish. Try again." }) })
+      .finally(() => { if (seq === asked.current) setBusy(false) })
+  }
+  useEffect(() => { ask('peek'); return () => { asked.current++ } }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const retry = <button type="button" className="music-pill music-style-deep-retry" onClick={() => ask('refresh')}>Retry dive</button>
+  return <section className="music-style-deep" aria-label="Deeper dive">
+    {busy && <p className="music-style-wait" role="status" aria-busy="true">{LOOKING}</p>}
+    {!busy && deep?.state === 'ready' && <button type="button" className="music-pill music-style-deep-go" onClick={() => ask('run')}>Deeper dive</button>}
+    {!busy && deep?.state === 'unavailable' && <p className="music-style-hint music-style-deep-connect">{deep.connect?.url
+      ? <a href={deep.connect.url} target="_top">{deep.connect.label}</a> : deep.message}</p>}
+    {!busy && deep?.state === 'none' && <div className="music-style-empty" role="status"><p>{deep.message || 'No discussions found for this song'}</p>{retry}</div>}
+    {!busy && deep?.state === 'error' && <div className="music-style-empty" role="alert"><p>{deep.message}</p>{retry}</div>}
+    {!busy && deep?.state === 'ok' && <div className="music-style-card music-style-deep-card">
+      <h3>Deeper dive</h3>
+      {deep.note && <p className="music-style-deep-note">{deep.note}</p>}
+      <p className="music-style-genre">{sentence(deep.genre || '')}</p>
+      {!!deep.discussion?.length && <ul className="music-style-points">{deep.discussion.map((p) => <li key={p}>{p}</li>)}</ul>}
+      {!!deep.sources?.length && <section><h3>Sources</h3><ul className="music-style-links">{deep.sources.map((s) =>
+        <li key={s.url}><a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a> <span>{host(s.url)}</span></li>)}</ul></section>}
+      <div className="music-section-actions">{retry}</div>
+    </div>}
+  </section>
+}
+
 
 /** The "What style is this?" pill: opens the answer card for one song. */
 export function StyleButton({ song, notify, className = 'music-pill' }: { song: StyleSong; notify(message: string): void; className?: string }) {
