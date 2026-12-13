@@ -1,7 +1,7 @@
 services:
   wizard-music:
-    # Published by .github/workflows/image.yml from 651987377b72bcb432bcc49530dade4f3d77dcf7 (amd64 + arm64).
-    image: ghcr.io/humanitylabs-org/wizard-music:sha-651987377b72bcb432bcc49530dade4f3d77dcf7@sha256:91c9a9c0286a462d4687844463959a9699ae2e0bf98e6ee826ece4db1bdfcbb3
+    # Published by .github/workflows/image.yml from 2b8b3f575d708f2a901d7be42abe2f747727f483 (amd64 + arm64).
+    image: ghcr.io/humanitylabs-org/wizard-music:sha-2b8b3f575d708f2a901d7be42abe2f747727f483@sha256:227fe3462be71ee13a26fb33e8a5228f5619b1901bfc3731c3624c72520d2fa8
     restart: unless-stopped
     # start.py prepares /data as root, then drops to 1000:1000. No separate init container:
     # Runtipi reports an app with an exited container as stopped, which hid Music's icon link.
