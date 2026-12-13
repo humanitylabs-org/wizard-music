@@ -8,7 +8,8 @@ import { Playlists } from './Playlists'
 import { AddGlyph, SongPlaylists } from './SongPlaylists'
 import { songPlaylistControl } from './songPlaylists'
 import { cacheSwitches, cachedSwitches, fetchSwitches, LEVEL_MIN, readLevel, writeLevel, type SwitchStates } from './level'
-import { leaveEntry, likedBack, searchBack } from './back'
+import { genreBack, leaveEntry, likedBack, searchBack } from './back'
+import { GenreChips, GenreView, LIKES_CHANGED, MoreGlyph, type GenreOpen } from './YourGenres'
 import './music.css'
 
 const BASE = new URL('./', document.baseURI).pathname
@@ -54,6 +55,7 @@ function sendFeedback(trackId: string, action: FeedbackAction): Promise<Feedback
     if (action === 'like' || action === 'unlike' || action === 'dislike' || result.drop?.length) {
       engineIfStarted()?.removeUpcoming?.(result.drop ?? [])
     }
+    if (action === 'like' || action === 'unlike' || action === 'dislike') window.dispatchEvent(new Event(LIKES_CHANGED)) // Your genres (#154)
     return result
   })
 }
@@ -285,7 +287,7 @@ function Art({ track, size }: { track?: MusicTrack; size: 'row' | 'card' | 'hero
   return <span className={`music-art music-art-${size}`}>{track && !failed ? <img src={track.art} alt="" loading="lazy" onError={() => setFailed(true)} /> : <span className="music-art-fallback">♪</span>}</span>
 }
 
-function TrackRow({ track, active, played, onPlay, onPlayNext, onAdd }: { track: MusicTrack; active?: boolean; played?: boolean; onPlay: () => void; onPlayNext?: () => void; onAdd?: () => void }) {
+function TrackRow({ track, active, played, onPlay, onPlayNext, onAdd, onMore }: { track: MusicTrack; active?: boolean; played?: boolean; onPlay: () => void; onPlayNext?: () => void; onAdd?: () => void; onMore?: () => void }) {
   return <div className={`music-row${active ? ' active' : ''}${played ? ' played' : ''}`} aria-current={active ? 'true' : undefined}>
     <button type="button" className="music-row-main" onClick={onPlay}>
       <Art track={track} size="row" />
@@ -294,6 +296,7 @@ function TrackRow({ track, active, played, onPlay, onPlayNext, onAdd }: { track:
     </button>
     {onAdd && <button type="button" className="music-icon-button" aria-label={`Add ${track.title} to a playlist`} title="Add to playlist" onClick={onAdd}><AddGlyph /></button>}
     {onPlayNext && <button type="button" className="music-icon-button" aria-label={`Play ${track.title} next`} onClick={onPlayNext}><PlayNextGlyph /></button>}
+    {onMore && <button type="button" className="music-icon-button" aria-label={`Genres of ${track.title}`} title="Genres" onClick={onMore}><MoreGlyph /></button>}
   </div>
 }
 
@@ -446,12 +449,42 @@ export function MusicApp({ onOpenNowPlaying, notify, lead }: { onOpenNowPlaying:
   useEffect(() => {
     const onPop = () => {
       const at = history.state?.wizardMusic
-      if (at !== 'liked' && at !== 'search' && at !== 'now' && likedOpenRef.current) { ++likedSeq.current; likedOpenRef.current = false; setLikedAll(null) }
+      if (at !== 'liked' && at !== 'genre' && at !== 'search' && at !== 'now' && likedOpenRef.current) { ++likedSeq.current; likedOpenRef.current = false; setLikedAll(null) }
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   useLayoutEffect(() => likedBack.attach({ open: () => likedOpenRef.current, clear: closeLikedAll }), [closeLikedAll])
+
+  // Your genres (wizard-music#154, switch liked-genres): one genre's liked songs replace the page until Back, which
+  // returns to the chip row it came from (Liked > View all, or Liked on Home). Its own history entry, like View all.
+  const genresOn = useSwitchOn('liked-genres')
+  const [genreOpen, setGenreOpen] = useState<GenreOpen | null>(null)
+  const genreOpenRef = useRef(false)
+  genreOpenRef.current = genresOn && genreOpen !== null
+  const openGenre = useCallback((open: GenreOpen) => {
+    if (history.state?.wizardMusic !== 'genre') history.pushState({ wizardMusic: 'genre' }, '')
+    setGenreOpen(open)
+    const main = document.querySelector('.music-shell-main'); if (main) main.scrollTop = 0
+  }, [])
+  const closeGenre = useCallback(() => { genreOpenRef.current = false; setGenreOpen(null); leaveEntry('genre') }, [])
+  useEffect(() => {
+    const onPop = () => {
+      const at = history.state?.wizardMusic
+      if (at !== 'genre' && at !== 'search' && at !== 'now' && genreOpenRef.current) { genreOpenRef.current = false; setGenreOpen(null) }
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  useLayoutEffect(() => genreBack.attach({ open: () => genreOpenRef.current, clear: closeGenre }), [closeGenre])
+  // ?liked-genre=<genre>[&sub=<style>]: the agent's open link (MCP liked_by_genre) shows that genre with Play all.
+  const genreRouted = useRef(false)
+  useEffect(() => {
+    if (!genresOn || genreRouted.current) return
+    genreRouted.current = true
+    const params = new URL(location.href).searchParams, genre = (params.get('liked-genre') || '').slice(0, 80)
+    if (genre) openGenre({ genre, sub: (params.get('sub') || '').slice(0, 80) })
+  }, [genresOn, openGenre])
 
   const loadHome = useCallback(() => {
     setHomeError('')
@@ -560,9 +593,16 @@ export function MusicApp({ onOpenNowPlaying, notify, lead }: { onOpenNowPlaying:
       <div className="music-section-head"><h3>{searching ? 'Searching…' : `Results for “${query.trim()}”`}</h3>{query.trim() && <button type="button" className="music-pill" onClick={() => void startStation({ query: query.trim(), label: query.trim() }, 'vibe:query')}><PlayGlyph size={16} />Station from this</button>}</div>
       {!searching && !results.length && <p className="music-empty">Nothing matched. Try an artist, a song, or a mood.</p>}
       <div className="music-list">{results.map((track) => <TrackRow key={track.id} track={track} active={track.id === current?.id} onPlay={() => playRow(track)} onPlayNext={() => playNext(track)} onAdd={() => songPlaylistControl.startAdding(track)} />)}</div>
-    </section> : likedAll !== null ? <section className="music-section music-liked-all" aria-label="All liked songs">
+    </section> : genresOn && genreOpen ? <GenreView open={genreOpen} notify={notify}
+      back={<button type="button" className="music-round" aria-label="Back" onClick={() => { genreBack.back() }}><BackGlyph /></button>}
+      onSub={(sub) => setGenreOpen((open) => open && { ...open, sub })}
+      onPlay={async (tracks) => { await startEngine().load(tracks, 0, null); noteEngineStarted(); onOpenNowPlaying() }}
+      onAdd={(track) => songPlaylistControl.startAdding(track)}
+      renderRow={(track, onMore) => <TrackRow track={track} active={track.id === current?.id} onPlay={() => playRow(track)} onPlayNext={() => playNext(track)} onMore={onMore} />} />
+    : likedAll !== null ? <section className="music-section music-liked-all" aria-label="All liked songs">
       <div className="music-section-head"><div className="music-liked-title"><button type="button" className="music-round" aria-label="Back to Music home" onClick={() => { likedBack.back() }}><BackGlyph /></button><h3>Liked</h3>{likedAll.tracks && <small>{likedAll.tracks.length} song{likedAll.tracks.length === 1 ? '' : 's'}</small>}</div>
         {likedAll.tracks && likedAll.tracks.length > 0 && <button type="button" className="music-pill music-pill-solid" onClick={async () => { await startEngine().load(likedAll.tracks!, 0, null); noteEngineStarted(); onOpenNowPlaying() }}><PlayGlyph size={16} />Play all</button>}</div>
+      {genresOn && <GenreChips onOpen={openGenre} />}
       {likedAll.error ? <div className="music-card music-error"><p>{likedAll.error}</p><button type="button" className="music-pill" onClick={loadLikedAll}>Try again</button></div>
         : !likedAll.tracks ? <p className="music-status" role="status">Loading your liked songs…</p>
         : !likedAll.tracks.length ? <p className="music-empty">No liked songs yet. Tap the thumbs up on a song you love.</p>
@@ -600,6 +640,7 @@ export function MusicApp({ onOpenNowPlaying, notify, lead }: { onOpenNowPlaying:
           const playAll = <button type="button" className="music-pill music-pill-solid" onClick={async () => { const station: MusicStation | null = null; await startEngine().load(home.liked, 0, station); noteEngineStarted(); onOpenNowPlaying() }}><PlayGlyph size={16} />Play all</button>
           return <div className="music-section-actions">{playAll}<button type="button" className="music-pill music-pill-solid" onClick={openLikedAll}>View all</button></div>
         })()}</div>
+        {genresOn && <GenreChips onOpen={openGenre} />}
         <div className="music-list">{home.liked.slice(0, 8).map((track) => <TrackRow key={track.id} track={track} active={track.id === current?.id} onPlay={() => playRow(track)} onPlayNext={() => playNext(track)} />)}</div>
       </section>}
 

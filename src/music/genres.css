@@ -1,0 +1,15 @@
+/* Your genres (wizard-music#154): the chip row in Liked and one genre's page. Chips reuse .music-chip; the fix sheet
+   reuses the opaque playlist sheet. */
+.music-genres { display: grid; gap: 8px; margin: 2px 0 12px; }
+.music-genres h4 { margin: 0; color: var(--text-2); font: 600 var(--wz-text-sm, .8125rem)/1.2 var(--font); }
+.music-genre-chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.music-genre-chips::-webkit-scrollbar { display: none; }
+.music-genre-view > .music-genre-chips { margin-bottom: 12px; }
+.music-genre-actions { margin: 0 0 12px; }
+.music-genre-chip { gap: 6px; white-space: nowrap; }
+.music-genre-chip small { font-weight: 500; opacity: .62; }
+.music-genre-chip.untagged { font-style: italic; }
+.music-genre-row { min-width: 0; }
+.music-genre-fix { display: grid; gap: 14px; }
+.music-genre-fix p { margin: 0; overflow-wrap: anywhere; }
+.music-genre-fix > .music-pill { justify-self: start; }

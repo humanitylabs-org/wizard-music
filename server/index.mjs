@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { BASE, createMusicProxy } from './music.mjs'
 import { handleMcp } from './mcp.mjs'
 import { createCatalogLookup } from './catalog.mjs'
-import { handleSwitches, pruneSwitches, switchesDoc } from './switches.mjs'
+import { handleSwitches, pruneSwitches, switchesDoc, switchOn } from './switches.mjs'
 import { createMediaTickets } from './media-ticket.mjs'
 import { createSubsonicProxy, serverAddress, SUBSONIC } from './subsonic.mjs'
 
@@ -69,7 +69,7 @@ const server = createServer(async (request, response) => {
     // The page's Phone music apps card (wizard-music#92): whether it shows, and the address to type into the app.
     if (url.pathname === `${BASE}/api/view/navidrome` && (request.method === 'GET' || request.method === 'HEAD')) { sendJson(response, 200, { on: true, bundled: Boolean(NAVIDROME), server: NAVIDROME ? serverAddress(request, BASE) : '' }); return }
     if (url.pathname === '/health' || url.pathname === `${BASE}/api/status`) { sendJson(response, 200, { ok: true, app: 'wizard-music', version: '0.2.0-test.40', release: process.env.WIZARD_MUSIC_RELEASE || 'development', configured, setup: configured ? 'ready' : 'backend-unavailable' }); return }
-    if (url.pathname === '/mcp') { await handleMcp(request, response, sendJson, PORT); return }
+    if (url.pathname === '/mcp') { await handleMcp(request, response, sendJson, PORT, { likedGenres: switchOn('liked-genres') }); return }
     if (url.pathname === BASE) { response.writeHead(308, { Location: `${BASE}/` }); response.end(); return }
     if (!url.pathname.startsWith(`${BASE}/`)) { sendJson(response, 404, { error: 'not_found' }); return }
     const sub = url.pathname.slice(BASE.length)
@@ -84,6 +84,8 @@ const server = createServer(async (request, response) => {
       if (!consent.online) { sendJson(response, 403, { error: 'online_sources_disabled' }); return }
       await handleCatalog(request, response, url, sendJson); return
     }
+    // Your genres (wizard-music#154): nothing new answers while its switch is off.
+    if (/^\/api\/liked\/(genres|genre|genre-fix)$/.test(sub) && !switchOn('liked-genres')) { sendJson(response, 404, { error: 'switched_off' }); return }
     if (/^\/(api|stream|art)\//.test(sub)) { await handleMusic(request, response, url, sendJson); return }
     if (request.method !== 'GET' && request.method !== 'HEAD') { sendJson(response, 405, { error: 'method' }); return }
     await serveStatic(response, sub, request.method === 'HEAD')

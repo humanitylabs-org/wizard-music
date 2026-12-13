@@ -46,7 +46,20 @@ export function curateRequest(a){
  if(!a.track_id===!a.query) return null   // exactly one of track_id or query
  return {curate:true,...(a.track_id?{trackId:a.track_id}:{query:a.query.trim()}),...(a.note?{note:a.note}:{})}
 }
-export async function handleMcp(req,res,send,port) {
+// Your genres (wizard-music#154), behind the liked-genres switch: read-only, the same data as Liked > Your genres.
+const genreTools=[
+ {name:'liked_genres',description:'Read Your genres: every genre among the owner\'s liked songs with its count (biggest first, sub-styles inside, Untagged last). Read-only; these are not playlists and are not in playlist_list.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'liked_by_genre',description:'Read the owner\'s liked songs in one genre from liked_genres (e.g. "deep house"; optional sub, e.g. "darksynth" inside synthwave). Read-only. Returns the songs, newest like first, and an open link that shows them in Music with Play all; give the owner that link to play them (e.g. "play my liked deep house").',inputSchema:{type:'object',properties:{genre:{type:'string',minLength:1,maxLength:80},sub:{type:'string',maxLength:80}},required:['genre'],additionalProperties:false}},
+]
+/** The app path for a Your genres tool, or null when the arguments are invalid. */
+export function genreRequest(name,a){
+ if(!a||typeof a!=='object'||Array.isArray(a)) return null
+ if(name==='liked_genres') return Object.keys(a).length?null:'/wizard-music/api/liked/genres'
+ if(name!=='liked_by_genre'||Object.keys(a).some(k=>!['genre','sub'].includes(k))) return null
+ if(typeof a.genre!=='string'||!a.genre.trim()||a.genre.length>80||(a.sub!==undefined&&(typeof a.sub!=='string'||a.sub.length>80))) return null
+ return '/wizard-music/api/liked/genre?'+new URLSearchParams({name:a.genre.trim(),...(a.sub?{sub:a.sub.trim()}:{})})
+}
+export async function handleMcp(req,res,send,port,{likedGenres=false}={}) {
  if(req.method !== 'POST') { send(res,405,{error:'method'}); return }
  if(!String(req.headers['content-type']).startsWith('application/json')) {send(res,415,{error:'json_required'});return}
  let size=0, chunks=[]
@@ -57,9 +70,20 @@ export async function handleMcp(req,res,send,port) {
  const answer=result=>send(res,200,{jsonrpc:'2.0',id:m.id,result})
  if(m.method==='initialize'){answer({protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'wizard-music',version:'0.1.0'}});return}
  if(m.method==='ping'){answer({});return}
- if(m.method==='tools/list'){answer({tools:[...tools,...songTools,curateTool]});return}
+ if(m.method==='tools/list'){answer({tools:[...tools,...songTools,curateTool,...(likedGenres?genreTools:[])]});return}
  if(m.method!=='tools/call'){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Method not found'}});return}
  const name=m.params?.name, a=m.params?.arguments||{}
+ if(likedGenres&&genreTools.some(t=>t.name===name)){
+  const path=genreRequest(name,a)
+  if(!path){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32602,message:'Invalid genre arguments'}});return}
+  try{
+   const r=await fetch(`http://127.0.0.1:${port}${path}`,{signal:AbortSignal.timeout(150000)})
+   let text=await r.text()
+   if(r.ok&&name==='liked_by_genre'){const v=JSON.parse(text);text=JSON.stringify({...v,open:'/wizard-music/?'+new URLSearchParams({'liked-genre':v.genre,...(v.sub?{sub:v.sub}:{})})})}
+   answer({content:[{type:'text',text}],isError:!r.ok})
+  }catch{answer({content:[{type:'text',text:'Music backend unavailable'}],isError:true})}
+  return
+ }
  if(name==='station_curate'){
   const body=curateRequest(a)
   if(!body){send(res,200,{jsonrpc:'2.0',id:m.id,error:{code:-32602,message:'Give track_id or query (one of them), and optionally note'}});return}
