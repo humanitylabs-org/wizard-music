@@ -43,6 +43,7 @@ uses: [music-source, web-search]
 requires:
   models:
     curated-radio:
+      owner_asks: true  # runs only for a request the owner made himself (DECISIONS #118)
       label: Pick songs like this for a station
       purpose: Pick songs that sound like the one you started a station from
       tier: fast
