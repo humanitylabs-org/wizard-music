@@ -5,7 +5,7 @@ import { installMusicVoice, installMusicRoute } from './music/voice'
 import { installAppKeys } from './music/appKeys'
 import { IdentifyEntry, IdentifyView } from './music/IdentifyView'
 import { identifyControl, type CapturePort } from './music/identify'
-import { AddToPlaylistSheet } from './music/SongPlaylists'
+import { AddToPlaylistSheet, playlistLink } from './music/SongPlaylists'
 import { installMusicBack, leaveEntry } from './music/back'
 import { useSyncExternalStore } from 'react'
 
@@ -50,7 +50,7 @@ function App() {
   const nowPlayingRef = useRef(false)
   // The listener swiped the player down (or tapped the chevron): no automatic reopen until Music has really been
   // out of view for a moment. A stuck/loading song or a shell visibility blip must never pop it back up.
-  const dismissedRef = useRef(false)
+  const dismissedRef = useRef(Boolean(playlistLink())) // opened by a link to a playlist: a playing song must not cover it
   const [toast, setToast] = useState('')
   const toastTimer = useRef(0)
   const notify = useCallback((message: string) => {
@@ -80,7 +80,7 @@ function App() {
   const dismissNowPlaying = useCallback(() => { dismissedRef.current = true; closeNowPlaying() }, [closeNowPlaying])
   const autoOpenNowPlaying = useCallback(() => { if (identifyControl.busy()) { musicControl.engine()?.pause(); return }; if (!dismissedRef.current && !identifyControl.snapshot().open) openNowPlaying() }, [openNowPlaying])
   useEffect(() => {
-    const onPop = () => { nowPlayingRef.current = history.state?.wizardMusic === 'now'; setNowPlayingOpen(nowPlayingRef.current); rememberView(nowPlayingRef.current ? 'now' : 'home') }
+    const onPop = () => { if (playlistLink()) { dismissedRef.current = true; while (identifyControl.back()) { /* its sheet, then its list */ } }; nowPlayingRef.current = history.state?.wizardMusic === 'now'; setNowPlayingOpen(nowPlayingRef.current); rememberView(nowPlayingRef.current ? 'now' : 'home') }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])

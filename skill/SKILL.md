@@ -23,6 +23,7 @@ Use music_status first. If unconfigured, follow SETUP.md shipped with the app; n
 
 ## Your own playlists
 - When the owner asks for a playlist ("fetch a bunch of music and make me a playlist"): run `music_search` a few times, pick track ids (`yt:*` / `lib:*`), then `playlist_create {name, track_ids}` once. Only on the owner's request. The answer is the playlist read back from Music plus `skipped` ids; report the real count and name, never more than was stored.
+- Each of his own playlists comes with a `link` that opens exactly that one in Music. When you make or mention one, give it as a Markdown link with its name, copied exactly.
 - `playlist_add_tracks {id, track_ids, position?}`, `playlist_remove_tracks {id, track_ids}`, `playlist_update {id, name?, description?, track_ids?}` (track_ids sets the whole order) and `playlist_get {id}`; `playlist_list` shows them as `songPlaylists`. The owner plays it from Home → Your playlists → Play.
 
 ## More like this stations

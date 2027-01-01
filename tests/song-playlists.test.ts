@@ -63,6 +63,7 @@ it('playlist_create writes once, then reads the playlist back', async () => {
   const body = JSON.parse(out.result.content[0].text)
   expect(body.playlist.tracks.map((t: { id: string }) => t.id)).toEqual(list(20).trackIds)
   expect(body.skipped).toEqual(['yt:unknown0000'])
+  expect(body.playlist.link).toBe(`/wizard-os-home/?open=wizard-music&page=%23playlist%3D${ID}`) // wizard-os#2017
   expect(out.result.isError).toBe(false)
 })
 

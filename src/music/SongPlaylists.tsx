@@ -70,17 +70,43 @@ function Detail({ item, onPlay, notify }: { item: SongPlaylist; onPlay(tracks: M
 }
 
 /** Home → Your playlists: make, open, play, shuffle, rename, reorder and delete your own playlists. */
+/** The playlist a link in the address names, else ''. */
+export const playlistLink = (): string => /^#playlist=([a-f0-9]{24})$/.exec(location.hash)?.[1] ?? ''
+
 export function SongPlaylists({ onPlay, notify }: { onPlay(tracks: MusicTrack[], index: number): Promise<void>; notify(message: string): void }) {
   const state = useSongPlaylists()
   const [openId, setOpenId] = useState(''), [creating, setCreating] = useState(false)
   useEffect(() => { void songPlaylistControl.load() }, [])
+  // A link to one playlist (wizard-os#2017): #playlist=<id>, from the agent's tools. The address change itself closes
+  // search, a genre, all liked songs and Now Playing (their popstate handlers), so this list is on screen again. Dropped
+  // once read, so a reload never opens it again; the newest of two quick links wins.
+  const say = useRef(notify), linkSeq = useRef(0), [linked, setLinked] = useState('')
+  say.current = notify
+  useEffect(() => {
+    const take = () => {
+      const id = playlistLink()
+      if (!id) return
+      const seq = ++linkSeq.current
+      history.replaceState({ ...(history.state || {}), wizardMusic: 'root' }, '', location.pathname + location.search)
+      void songPlaylistControl.get(id).then((p) => {
+        if (seq !== linkSeq.current) return
+        if (!p) { say.current(songPlaylistControl.snapshot().error); return }
+        setOpenId(id); setLinked(id)
+      })
+    }
+    take()
+    window.addEventListener('hashchange', take)
+    return () => { ++linkSeq.current; window.removeEventListener('hashchange', take) }
+  }, [])
+  const linkedRow = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (linked && linkedRow.current) { linkedRow.current.scrollIntoView({ block: 'start' }); setLinked('') } }, [linked, state.items])
   const toggle = (id: string) => { const next = openId === id ? '' : id; setOpenId(next); if (next) void songPlaylistControl.get(next) }
   return <section className="music-section music-song-playlists" aria-label="Your playlists">
     <div className="music-section-head"><h3>Your playlists</h3><button type="button" className="music-pill" disabled={Boolean(state.busy)} onClick={() => setCreating(true)}>New playlist</button></div>
     {state.error && <div className="music-playlist-error" role="alert"><p>{state.error}</p><button type="button" className="music-pill" onClick={() => void songPlaylistControl.load()}>Try again</button></div>}
     {state.loading && <p className="music-status">Loading playlists…</p>}
     {!state.loading && !state.items.length && !state.error && <p className="music-empty">Make a playlist, then add songs from search or the player. Your Wizard can also build one for you.</p>}
-    <div className="music-list">{state.items.map((item) => <div key={item.id}>
+    <div className="music-list">{state.items.map((item) => <div key={item.id} ref={item.id === linked ? linkedRow : undefined}>
       <div className="music-row music-playlist-row">
         <button type="button" className="music-row-main" aria-expanded={openId === item.id} onClick={() => toggle(item.id)}>
           <span className="music-art music-art-row music-playlist-mark" aria-hidden="true">♫</span>
