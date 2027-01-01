@@ -635,7 +635,7 @@ export function MusicApp({ onOpenNowPlaying, notify, lead }: { onOpenNowPlaying:
         </div>
       </section>}
 
-      <SongPlaylists notify={notify} onPlay={async (tracks, index) => { await playAccountTracks(tracks, index); onOpenNowPlaying() }} />
+      <SongPlaylists settled={Boolean(home || homeError)} notify={notify} onPlay={async (tracks, index) => { await playAccountTracks(tracks, index); onOpenNowPlaying() }} />
 
       <Playlists onPlay={async (tracks) => { await musicControl.play(tracks, null); onOpenNowPlaying() }} />
 

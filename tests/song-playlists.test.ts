@@ -63,13 +63,17 @@ it('playlist_create writes once, then reads the playlist back', async () => {
   const body = JSON.parse(out.result.content[0].text)
   expect(body.playlist.tracks.map((t: { id: string }) => t.id)).toEqual(list(20).trackIds)
   expect(body.skipped).toEqual(['yt:unknown0000'])
+  expect(body.playlist.link).toBe(`/wizard-os-home/?open=wizard-music&page=%23playlist%3D${ID}`) // wizard-os#2017
   expect(out.result.isError).toBe(false)
 })
 
 it('playlist_list adds the song playlists next to saved links', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ playlists: [] })).mockResolvedValueOnce(response({ playlists: [list(2)] })))
   const out = await mcp('tools/call', { name: 'playlist_list', arguments: {} })
-  expect(JSON.parse(out.result.content[0].text)).toMatchObject({ playlists: [], songPlaylists: [{ id: ID, name: 'Argy workout' }] })
+  expect(JSON.parse(out.result.content[0].text)).toMatchObject({ playlists: [], songPlaylists: [{ id: ID, name: 'Argy workout', link: `/wizard-os-home/?open=wizard-music&page=%23playlist%3D${ID}` }] })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(list(2))))
+  const one = await mcp('tools/call', { name: 'playlist_get', arguments: { id: ID } })
+  expect(JSON.parse(one.result.content[0].text).link).toBe(`/wizard-os-home/?open=wizard-music&page=%23playlist%3D${ID}`)
 })
 
 it('maps each tool to one bounded hub request and rejects bad arguments', () => {

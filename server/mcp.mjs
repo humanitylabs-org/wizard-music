@@ -11,12 +11,15 @@ const tools = [
 const SONG_ID={type:'string',pattern:'^(yt|lib):[A-Za-z0-9_-]{1,40}$'}, LIST_ID={type:'string',pattern:'^[a-f0-9]{24}$'}
 const TRACK_IDS={type:'array',items:SONG_ID,maxItems:500,description:'Track ids from music_search, music_home or playlist_get (yt:* and lib:*), in play order.'}
 const songTools=[
- {name:'playlist_create',description:'Owner-requested: create a Music playlist of single songs, in order, stored on this Wizard (no YouTube account write). Returns the stored playlist read back, plus skipped ids Music does not know.',inputSchema:{type:'object',properties:{name:{type:'string',minLength:1,maxLength:100},description:{type:'string',maxLength:500},track_ids:TRACK_IDS},required:['name','track_ids'],additionalProperties:false}},
+ {name:'playlist_create',description:'Owner-requested: create a Music playlist of single songs, in order, stored on this Wizard (no YouTube account write). Returns the stored playlist read back, plus skipped ids Music does not know. Its `link` opens it in Music: give it to the owner as a Markdown link, copied exactly.',inputSchema:{type:'object',properties:{name:{type:'string',minLength:1,maxLength:100},description:{type:'string',maxLength:500},track_ids:TRACK_IDS},required:['name','track_ids'],additionalProperties:false}},
  {name:'playlist_add_tracks',description:'Owner-requested: add songs to a Music playlist (at the end, or at position). Songs already in it stay where they are.',inputSchema:{type:'object',properties:{id:LIST_ID,track_ids:TRACK_IDS,position:{type:'integer',minimum:0}},required:['id','track_ids'],additionalProperties:false}},
  {name:'playlist_remove_tracks',description:'Owner-requested: remove songs from a Music playlist.',inputSchema:{type:'object',properties:{id:LIST_ID,track_ids:TRACK_IDS},required:['id','track_ids'],additionalProperties:false}},
  {name:'playlist_update',description:'Owner-requested: rename a Music playlist, change its description, or set its full song order (track_ids replaces the list).',inputSchema:{type:'object',properties:{id:LIST_ID,name:{type:'string',minLength:1,maxLength:100},description:{type:'string',maxLength:500},track_ids:TRACK_IDS},required:['id'],additionalProperties:false}},
- {name:'playlist_get',description:'Read one Music playlist with its songs in order.',inputSchema:{type:'object',properties:{id:LIST_ID},required:['id'],additionalProperties:false}},
+ {name:'playlist_get',description:'Read one Music playlist with its songs in order. `link` opens it in Music.',inputSchema:{type:'object',properties:{id:LIST_ID},required:['id'],additionalProperties:false}},
 ]
+/** A song playlist as an agent gets it, with a `link` that opens it in Music inside Wizard (wizard-os#2017, wizard-os
+ * spec/ITEM_LINKS.md; src/music/SongPlaylists.tsx reads the fragment). */
+export const withPlaylistLink=p=>LIST_ID_RE.test(p?.id||'')?{...p,link:'/wizard-os-home/?open=wizard-music&page='+encodeURIComponent('#playlist='+p.id)}:p
 const SONG_ID_RE=/^(yt|lib):[A-Za-z0-9_-]{1,40}$/, LIST_ID_RE=/^[a-f0-9]{24}$/
 /** The hub request for a song-playlist tool, or null when the arguments are invalid. */
 export function songPlaylistRequest(name,a){
@@ -137,10 +140,11 @@ export async function handleMcp(req,res,send,port) {
   try{
    const r=await fetch(base+call.path,{...(call.body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(call.body)}:{}),signal:AbortSignal.timeout(150000)})
    const text=await r.text()
-   if(!r.ok||!call.body){answer({content:[{type:'text',text}],isError:!r.ok});return}
+   if(!r.ok){answer({content:[{type:'text',text}],isError:true});return}
+   if(!call.body){answer({content:[{type:'text',text:JSON.stringify(withPlaylistLink(JSON.parse(text)))}],isError:false});return}
    // Read back after every write, so the agent reports what is really stored.
    const written=JSON.parse(text), back=await fetch(base+'/'+written.id,{signal:AbortSignal.timeout(150000)})
-   answer({content:[{type:'text',text:JSON.stringify({playlist:await back.json(),skipped:written.skipped||[]})}],isError:!back.ok})
+   answer({content:[{type:'text',text:JSON.stringify({playlist:withPlaylistLink(await back.json()),skipped:written.skipped||[]})}],isError:!back.ok})
   }catch{answer({content:[{type:'text',text:'Music backend unavailable'}],isError:true})}
   return
  }
@@ -152,7 +156,7 @@ export async function handleMcp(req,res,send,port) {
    const r=await fetch(`http://127.0.0.1:${port}/wizard-music/api/playlists`,{...(write?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(a)}:{}),signal:AbortSignal.timeout(150000)})
    let text=await r.text()
    // The list also carries the owner's own song playlists (songPlaylists).
-   if(!write&&r.ok){const s=await fetch(`http://127.0.0.1:${port}/wizard-music/api/song-playlists`,{signal:AbortSignal.timeout(150000)});if(s.ok)text=JSON.stringify({...JSON.parse(text),songPlaylists:(await s.json()).playlists})}
+   if(!write&&r.ok){const s=await fetch(`http://127.0.0.1:${port}/wizard-music/api/song-playlists`,{signal:AbortSignal.timeout(150000)});if(s.ok)text=JSON.stringify({...JSON.parse(text),songPlaylists:(await s.json()).playlists.map(withPlaylistLink)})}
    answer({content:[{type:'text',text}],isError:!r.ok})
   }catch{answer({content:[{type:'text',text:'Music backend unavailable'}],isError:true})}
   return

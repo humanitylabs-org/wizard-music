@@ -40,6 +40,7 @@ Wizard-owned playlists of single songs, stored in the hub's `song_playlists` tab
 - `GET /wizard-music/api/song-playlists`: `{playlists:[...]}` (no tracks). `GET .../song-playlists/<id>`: the playlist plus `tracks` in order.
 - `POST .../song-playlists` `{name, description?, trackIds?}`: create. `POST .../<id>` `{name?, description?, trackIds?}`: rename, describe, or set the full order. `POST .../<id>/add` `{trackIds, position?}`, `POST .../<id>/remove` `{trackIds}`, `POST .../<id>/delete` `{}`. Writes answer the stored playlist plus `skipped` (ids Music does not know); bad input is 400, an unknown playlist 404. Name 1-100 characters, description up to 500, at most 500 songs.
 - MCP: `playlist_create({name, track_ids, description?})`, `playlist_add_tracks({id, track_ids, position?})`, `playlist_remove_tracks({id, track_ids})`, `playlist_update({id, name?, description?, track_ids?})`, `playlist_get({id})`; `playlist_list` also returns `songPlaylists`. Every write is read back with GET and returns `{playlist, skipped}`.
+- Every playlist an MCP answer names has a `link` that opens exactly that one in Music (wizard-os `spec/ITEM_LINKS.md`). The page takes it as the address fragment `#playlist=<id>`, once.
 - Page: Home → Your playlists (New playlist, open one to Play / Shuffle in order through the player queue, Rename, Delete, move songs up or down, remove a song); a ＋ Add to playlist button on search results and in Now Playing.
 
 ## Navidrome library and Subsonic (wizard-music#92, on for everyone)
