@@ -73,7 +73,7 @@ function Detail({ item, onPlay, notify }: { item: SongPlaylist; onPlay(tracks: M
 /** The playlist a link in the address names, else ''. */
 export const playlistLink = (): string => /^#playlist=([a-f0-9]{24})$/.exec(location.hash)?.[1] ?? ''
 
-export function SongPlaylists({ onPlay, notify }: { onPlay(tracks: MusicTrack[], index: number): Promise<void>; notify(message: string): void }) {
+export function SongPlaylists({ onPlay, notify, settled }: { settled: boolean;  onPlay(tracks: MusicTrack[], index: number): Promise<void>; notify(message: string): void }) {
   const state = useSongPlaylists()
   const [openId, setOpenId] = useState(''), [creating, setCreating] = useState(false)
   useEffect(() => { void songPlaylistControl.load() }, [])
@@ -99,7 +99,8 @@ export function SongPlaylists({ onPlay, notify }: { onPlay(tracks: MusicTrack[],
     return () => { ++linkSeq.current; window.removeEventListener('hashchange', take) }
   }, [])
   const linkedRow = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (linked && linkedRow.current) { linkedRow.current.scrollIntoView({ block: 'start' }); setLinked('') } }, [linked, state.items])
+  // Home's own answer puts sections above this list, so the scroll waits for it (`settled`).
+  useEffect(() => { if (settled && linked && linkedRow.current) { linkedRow.current.scrollIntoView({ block: 'start' }); setLinked('') } }, [settled, linked, state.items])
   const toggle = (id: string) => { const next = openId === id ? '' : id; setOpenId(next); if (next) void songPlaylistControl.get(next) }
   return <section className="music-section music-song-playlists" aria-label="Your playlists">
     <div className="music-section-head"><h3>Your playlists</h3><button type="button" className="music-pill" disabled={Boolean(state.busy)} onClick={() => setCreating(true)}>New playlist</button></div>

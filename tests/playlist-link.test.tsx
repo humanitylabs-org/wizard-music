@@ -13,10 +13,11 @@ const A = 'a'.repeat(24), B = 'b'.repeat(24), NEW = 'c'.repeat(24)
 const list = (id: string, name: string) => ({ id, name, description: '', trackIds: [`yt:${id}`], count: 1, createdAt: 1, updatedAt: 1 })
 const full = (id: string, name: string) => ({ ...list(id, name), tracks: [{ id: `yt:${id}`, title: `Song of ${name}`, artist: 'Artist', album: '', durationMs: 1000, source: 'youtube', art: '', stream: '' }] })
 const song = { id: 'yt:l', title: 'Liked one', artist: 'Artist', album: '', durationMs: 1000, source: 'youtube', art: '', stream: '', liked: true }
+let homeHeld: Promise<void> | undefined
 let root: Root | null, host: HTMLDivElement, said: string[], scrolled: string[]
 
 beforeEach(() => {
-  said = []; scrolled = []; root = null
+  said = []; scrolled = []; root = null; homeHeld = undefined
   history.replaceState({ wizardMusic: 'root' }, '', '/')
   Element.prototype.scrollIntoView = function () { scrolled.push(this.textContent || '') }
   vi.stubGlobal('WizardApp', { back: { register: () => () => undefined, useHistory: () => () => undefined }, view: { isVisible: () => true } })
@@ -24,6 +25,7 @@ beforeEach(() => {
     if (url.endsWith('/api/song-playlists')) return ok({ playlists: [list(A, 'Morning run'), list(B, 'Dinner')] })
     const one = { [A]: 'Morning run', [B]: 'Dinner', [NEW]: 'Made just now' }[url.split('/').at(-1)!]
     if (url.includes('/api/song-playlists/')) return one ? ok(full(url.split('/').at(-1)!, one)) : { ok: false, status: 404, json: async () => ({}) }
+    if (url.includes('/api/home')) await homeHeld
     if (url.includes('/api/home')) return ok({ sources: [], vibes: [], liked: [song], recent: [], library: [], taste: { avoid: [] } })
     if (url.includes('/api/liked/genres')) return ok({ total: 1, tagged: 1, untagged: 0, pending: 0, genres: [{ genre: 'house', label: 'House', count: 1, subs: [] }] })
     if (url.includes('/api/liked/genre?')) return ok({ genre: 'house', label: 'House', sub: '', subLabel: '', count: 1, subs: [], tracks: [{ ...song, genres: ['House'] }] })
@@ -45,6 +47,16 @@ it('opens the linked playlist on a cold start and drops the link', async () => {
   await mount()
   expect(open()).toHaveLength(1); expect(open()[0]).toContain('Dinner'); expect(host.textContent).toContain('Song of Dinner')
   expect(location.hash).toBe(''); expect(scrolled.at(-1)).toContain('Dinner')
+})
+
+it('scrolls to it only once Home has put its sections above it', async () => {
+  let go = () => undefined as void
+  homeHeld = new Promise((r) => { go = () => r() })
+  history.replaceState(null, '', '/#playlist=' + B)
+  await mount()
+  expect(open()[0]).toContain('Dinner'); expect(scrolled).toEqual([])
+  go(); await settle()
+  expect(scrolled.at(-1)).toContain('Dinner')
 })
 
 it('opens it while Music is open, over a genre page, and one made a moment ago', async () => {
