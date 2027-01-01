@@ -74,3 +74,15 @@ it('says so when the playlist is gone', async () => {
   await mount(); await tap('d'.repeat(24))
   expect(open()).toHaveLength(0); expect(said).toContain('That playlist is gone.')
 })
+
+it('stops under the search bar, and closes the New playlist sheet', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('music-searchbar') ? 84 : 0 })
+  await mount()
+  await act(async () => { ([...host.querySelectorAll('button')].find((b) => b.textContent === 'New playlist') as HTMLElement).click() })
+  const sheet = () => document.querySelector('[aria-label="New playlist"]')
+  expect(sheet()).not.toBeNull()
+  await tap(A)
+  expect(sheet()).toBeNull()
+  expect((host.querySelector('.music-song-playlists [aria-expanded="true"]')!.closest('.music-list > div') as HTMLElement).style.scrollMarginTop).toBe('92px')
+  height.mockRestore()
+})

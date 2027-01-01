@@ -69,11 +69,11 @@ function Detail({ item, onPlay, notify }: { item: SongPlaylist; onPlay(tracks: M
   </div>
 }
 
-/** Home → Your playlists: make, open, play, shuffle, rename, reorder and delete your own playlists. */
 /** The playlist a link in the address names, else ''. */
 export const playlistLink = (): string => /^#playlist=([a-f0-9]{24})$/.exec(location.hash)?.[1] ?? ''
 
-export function SongPlaylists({ onPlay, notify, settled }: { settled: boolean;  onPlay(tracks: MusicTrack[], index: number): Promise<void>; notify(message: string): void }) {
+/** Home → Your playlists: make, open, play, shuffle, rename, reorder and delete your own playlists. */
+export function SongPlaylists({ onPlay, notify, settled }: { settled: boolean; onPlay(tracks: MusicTrack[], index: number): Promise<void>; notify(message: string): void }) {
   const state = useSongPlaylists()
   const [openId, setOpenId] = useState(''), [creating, setCreating] = useState(false)
   useEffect(() => { void songPlaylistControl.load() }, [])
@@ -91,7 +91,7 @@ export function SongPlaylists({ onPlay, notify, settled }: { settled: boolean;  
       void songPlaylistControl.get(id).then((p) => {
         if (seq !== linkSeq.current) return
         if (!p) { say.current(songPlaylistControl.snapshot().error); return }
-        setOpenId(id); setLinked(id)
+        setCreating(false); setOpenId(id); setLinked(id)
       })
     }
     take()
@@ -99,8 +99,8 @@ export function SongPlaylists({ onPlay, notify, settled }: { settled: boolean;  
     return () => { ++linkSeq.current; window.removeEventListener('hashchange', take) }
   }, [])
   const linkedRow = useRef<HTMLDivElement>(null)
-  // Home's own answer puts sections above this list, so the scroll waits for it (`settled`).
-  useEffect(() => { if (settled && linked && linkedRow.current) { linkedRow.current.scrollIntoView({ block: 'start' }); setLinked('') } }, [settled, linked, state.items])
+  // Home's own answer puts sections above this list, so the scroll waits for it (`settled`). The search bar stays on top, so the row stops under it.
+  useEffect(() => { if (settled && linked && linkedRow.current) { linkedRow.current.style.scrollMarginTop = `${(document.querySelector<HTMLElement>('.music-searchbar')?.offsetHeight ?? 0) + 8}px`; linkedRow.current.scrollIntoView({ block: 'start' }); setLinked('') } }, [settled, linked, state.items])
   const toggle = (id: string) => { const next = openId === id ? '' : id; setOpenId(next); if (next) void songPlaylistControl.get(next) }
   return <section className="music-section music-song-playlists" aria-label="Your playlists">
     <div className="music-section-head"><h3>Your playlists</h3><button type="button" className="music-pill" disabled={Boolean(state.busy)} onClick={() => setCreating(true)}>New playlist</button></div>

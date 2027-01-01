@@ -51,6 +51,7 @@ function App() {
   // The listener swiped the player down (or tapped the chevron): no automatic reopen until Music has really been
   // out of view for a moment. A stuck/loading song or a shell visibility blip must never pop it back up.
   const dismissedRef = useRef(Boolean(playlistLink())) // opened by a link to a playlist: a playing song must not cover it
+  const linkedAtRef = useRef(playlistLink() ? Date.now() : 0) // that link also brings Music back into view: not a return that reopens the player
   const [toast, setToast] = useState('')
   const toastTimer = useRef(0)
   const notify = useCallback((message: string) => {
@@ -80,7 +81,7 @@ function App() {
   const dismissNowPlaying = useCallback(() => { dismissedRef.current = true; closeNowPlaying() }, [closeNowPlaying])
   const autoOpenNowPlaying = useCallback(() => { if (identifyControl.busy()) { musicControl.engine()?.pause(); return }; if (!dismissedRef.current && !identifyControl.snapshot().open) openNowPlaying() }, [openNowPlaying])
   useEffect(() => {
-    const onPop = () => { if (playlistLink()) { dismissedRef.current = true; while (identifyControl.back()) { /* its sheet, then its list */ } }; nowPlayingRef.current = history.state?.wizardMusic === 'now'; setNowPlayingOpen(nowPlayingRef.current); rememberView(nowPlayingRef.current ? 'now' : 'home') }
+    const onPop = () => { if (playlistLink()) { dismissedRef.current = true; linkedAtRef.current = Date.now(); while (identifyControl.back()) { /* its sheet, then its list */ } }; nowPlayingRef.current = history.state?.wizardMusic === 'now'; setNowPlayingOpen(nowPlayingRef.current); rememberView(nowPlayingRef.current ? 'now' : 'home') }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
@@ -113,7 +114,7 @@ function App() {
       if (!phoneNow && phoneWas) phoneAwaySince = Date.now()
       const phoneReturn = phoneNow && !phoneWas && Date.now() - phoneAwaySince >= 1500
       phoneWas = phoneNow
-      if (phoneReturn) dismissedRef.current = false
+      if (phoneReturn && Date.now() - linkedAtRef.current > 5000) dismissedRef.current = false
       const realReturn = now && (phoneReturn || (!was && Date.now() - awaySince >= 1500))
       // Switching Wizard windows/desks too: hide the song while away, ask the player straight away on return.
       const engine = musicControl.engine() as { markStale?: () => void; refresh?: () => void } | null
